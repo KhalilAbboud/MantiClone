@@ -1,0 +1,74 @@
+"""Embed extracted elements and load them into Postgres/pgvector. Re-running changes nothing."""
+from __future__ import annotations
+
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+import psycopg
+from dotenv import load_dotenv
+from pgvector.psycopg import register_vector
+from psycopg.types.json import Jsonb
+
+from .extract import Element, extract_pdf
+
+EMBED_MODEL = "intfloat/multilingual-e5-small"  # 384 dims; must match vector(384) in the schema
+EQUIPMENT_TYPE = "SAN"
+ACL_GROUPS = ["maintenance"]  # single group for now; real per-document ACLs come with step 5
+
+
+def embedding_input(e: Element) -> str:
+    """What gets embedded: the section heading gives rows and chunks their context."""
+    heading = e.meta.get("heading")
+    return "passage: " + (f"{heading}\n{e.text}" if heading else e.text)
+
+
+def default_embedder():
+    from sentence_transformers import SentenceTransformer
+
+    model = SentenceTransformer(EMBED_MODEL, device="cpu")
+    return lambda texts: model.encode(texts, normalize_embeddings=True, batch_size=8, show_progress_bar=False)
+
+
+def load_pdf(conn: psycopg.Connection, pdf: str | Path, embed=None, fig_dir="data/processed/figures") -> str:
+    """Returns 'loaded', 'replaced' or 'unchanged'. The caller commits."""
+    pdf = Path(pdf)
+    sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    document_id, revision, elements = extract_pdf(pdf, fig_dir)
+
+    row = conn.execute("SELECT sha256 FROM documents WHERE document_id=%s AND revision=%s",
+                       (document_id, revision)).fetchone()
+    if row and row[0] == sha:
+        return "unchanged"
+    if row:  # same revision, different content: replace (cascade removes elements + vectors)
+        conn.execute("DELETE FROM documents WHERE document_id=%s AND revision=%s", (document_id, revision))
+
+    vectors = (embed or default_embedder())([embedding_input(e) for e in elements])
+
+    conn.execute("INSERT INTO documents (document_id, revision, sha256, title, equipment_type) "
+                 "VALUES (%s,%s,%s,%s,%s)", (document_id, revision, sha, pdf.name, EQUIPMENT_TYPE))
+    for e, vec in zip(elements, vectors):
+        pk = conn.execute(
+            "INSERT INTO elements (document_id, revision, element_id, page, modality, figure_id, text, "
+            "image_path, acl_groups, links, meta) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (document_id, revision, e.element_id, e.page, e.modality, e.figure_id, e.text,
+             Path(e.image_path).as_posix() if e.image_path else None, ACL_GROUPS, e.links,
+             Jsonb({**e.meta, "embed_model": EMBED_MODEL}))).fetchone()[0]
+        conn.execute("INSERT INTO text_embeddings (element_pk, embedding) VALUES (%s,%s)", (pk, vec))
+    return "replaced" if row else "loaded"
+
+
+def connect() -> psycopg.Connection:
+    load_dotenv()
+    conn = psycopg.connect(os.environ["DATABASE_URL"])
+    register_vector(conn)
+    return conn
+
+
+if __name__ == "__main__":
+    with connect() as conn:  # commits on success, rolls back on error
+        print(load_pdf(conn, sys.argv[1]))
+        n = conn.execute("SELECT count(*) FROM elements").fetchone()[0]
+        v = conn.execute("SELECT count(*) FROM text_embeddings").fetchone()[0]
+        print(f"elements={n} text_embeddings={v}")
