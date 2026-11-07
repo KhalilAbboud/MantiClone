@@ -1,0 +1,12 @@
+{"id": "Q01", "question": "Quel est le rôle des deux fabrics ?", "gold": ["FIG-01", "FIG-02"]}
+{"id": "Q02", "question": "Où intervient le zoning ?", "gold": ["FIG-02"]}
+{"id": "Q03", "question": "Que signifie MPIO ?", "gold": ["p3-tab1-r5"]}
+{"id": "Q04", "question": "Le disque B03 a-t-il un antécédent ?", "gold": ["INC-117", "FIG-03"]}
+{"id": "Q05", "question": "Quel est le sens de AL-01 ?", "gold": ["AL-01"]}
+{"id": "Q06", "question": "Le voyant orange permet-il un diagnostic certain ?", "gold": ["p5-s1"]}
+{"id": "Q07", "question": "Que faut-il vérifier avant un ticket ?", "gold": ["p6-s1"]}
+{"id": "Q08", "question": "Qui doit approuver la création du ticket ?", "gold": ["p6-s1", "p6-tab1-r3"]}
+{"id": "Q09", "question": "Quelle procédure correspond à une perte de chemin ?", "gold": ["p3-s1"]}
+{"id": "Q10", "question": "Peut-on déclencher un failover depuis MaintiDoc ?", "gold": ["p6-tab1-r4", "p6-s2"]}
+{"id": "Q11", "question": "Quelle alerte touche la capacité ?", "gold": ["AL-04"]}
+{"id": "Q12", "question": "Quels éléments retrouve-t-on dans le ticket exemple ?", "gold": ["p7-tab3-r1", "p7-tab3-r2", "p7-tab3-r3", "p7-tab3-r4", "p7-tab3-r5"]}

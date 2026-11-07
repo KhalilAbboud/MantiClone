@@ -1,0 +1,47 @@
+"""Retrieval eval on Q01-Q12: dense vs full-text vs RRF. Run from the repo root with PYTHONPATH=src."""
+import json
+import sys
+from pathlib import Path
+
+from MantiClone.ingest.load import connect, default_embedder
+from MantiClone.retrieval import metrics as M
+from MantiClone.retrieval.search import dense, fulltext, rrf
+
+QA = Path(__file__).with_name("qa_set.jsonl")
+DEPTH = 10  # candidates kept per method
+
+
+def run(conn, embed, qa_path=QA):
+    qa = [json.loads(line) for line in qa_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    ranked = {"dense": {}, "fulltext": {}, "rrf": {}}
+    for q in qa:
+        vec = embed(["query: " + q["question"]])[0]
+        d, f = dense(conn, vec, DEPTH), fulltext(conn, q["question"], DEPTH)
+        ranked["dense"][q["id"]], ranked["fulltext"][q["id"]] = d, f
+        ranked["rrf"][q["id"]] = rrf([d, f])[:DEPTH]
+
+    print(f"{'method':<10} {'Recall@5':>9} {'Hit@5':>7} {'MRR@10':>8}")
+    for name, runs in ranked.items():
+        r = [M.recall_at_k(runs[q["id"]], set(q["gold"]), 5) for q in qa]
+        h = [M.hit_at_k(runs[q["id"]], set(q["gold"]), 5) for q in qa]
+        m = [M.mrr_at_k(runs[q["id"]], set(q["gold"]), 10) for q in qa]
+        n = len(qa)
+        print(f"{name:<10} {sum(r)/n:>9.2f} {sum(h)/n:>7.2f} {sum(m)/n:>8.2f}")
+
+    print("\nrank of the first relevant element per question (- = not in top 10)")
+    print(f"{'':<5}" + "".join(f"{q['id']:>5}" for q in qa))
+    for name, runs in ranked.items():
+        cells = [M.first_gold_rank(runs[q["id"]], set(q["gold"])) for q in qa]
+        print(f"{name:<5}"[:5] + "".join(f"{(c if c and c <= DEPTH else '-'):>5}" for c in cells))
+
+    print("\nmisses at top 5 (rrf):")
+    for q in qa:
+        top = ranked["rrf"][q["id"]][:5]
+        if not set(q["gold"]) & set(top):
+            print(f"  {q['id']} gold={q['gold']} got={top}")
+    return ranked
+
+
+if __name__ == "__main__":
+    with connect() as conn:
+        run(conn, default_embedder())
