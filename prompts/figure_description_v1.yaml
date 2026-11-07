@@ -1,0 +1,9 @@
+name: figure_description
+version: v1
+text: |
+  Décris uniquement ce qui est visible sur ce schéma. Réponds uniquement en français.
+  Format de réponse :
+  Texte visible : les étiquettes recopiées telles quelles, séparées par des virgules.
+  Connexions : une ligne par lien visible, sous la forme « A -> B ».
+  Règles : n'interprète pas, ne pose aucun diagnostic et n'ajoute aucune information absente
+  de l'image. Si un texte est illisible, écris [illisible].

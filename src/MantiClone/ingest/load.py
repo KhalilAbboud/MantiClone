@@ -21,7 +21,10 @@ ACL_GROUPS = ["maintenance"]  # single group for now; real per-document ACLs com
 def embedding_input(e: Element) -> str:
     """What gets embedded: the section heading gives rows and chunks their context."""
     heading = e.meta.get("heading")
-    return "passage: " + (f"{heading}\n{e.text}" if heading else e.text)
+    body = f"{heading}\n{e.text}" if heading else e.text
+    if e.meta.get("vlm_description"):  # machine-generated observation, searchable but never quoted as manual text
+        body += "\n" + e.meta["vlm_description"]
+    return "passage: " + body
 
 
 def default_embedder():
