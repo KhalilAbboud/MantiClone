@@ -52,3 +52,39 @@ def test_gold_ids_exist_in_database():
     if not have:
         pytest.skip("nothing loaded yet")
     assert not missing, f"gold ids not in DB: {sorted(missing)}"
+
+
+def test_rerank_orders_by_score_and_drops_unreadable_candidates():
+    from MantiClone.retrieval.rerank import rerank
+
+    texts = {"a": "x", "b": "xxxx", "c": "xx"}  # "z" has no readable text (e.g. ACL-filtered)
+    score = lambda q, ps: [float(len(p)) for p in ps]  # noqa: E731
+    assert rerank("q", ["a", "z", "b", "c"], texts, score, top_n=2) == ["b", "c"]
+    assert rerank("q", ["z"], texts, score) == []
+
+
+def test_fulltext_sees_figure_descriptions():
+    """Needs db/init/003 applied: a word that exists only in a figure description must be searchable."""
+    import psycopg
+    from dotenv import load_dotenv
+
+    from MantiClone.ingest.load import connect
+    from MantiClone.retrieval.search import fulltext
+
+    load_dotenv()
+    if not os.environ.get("DATABASE_URL"):
+        pytest.skip("DATABASE_URL not set")
+    try:
+        conn = connect()
+    except psycopg.OperationalError:
+        pytest.skip("database not reachable")
+    try:
+        row = conn.execute("SELECT element_id FROM elements WHERE modality='figure' LIMIT 1").fetchone()
+        if not row:
+            pytest.skip("no figure loaded")
+        conn.execute("UPDATE elements SET meta = meta || '{\"vlm_description\": \"zzuniquetoken\"}' "
+                     "WHERE element_id=%s", (row[0],))
+        assert row[0] in fulltext(conn, "zzuniquetoken")
+    finally:
+        conn.rollback()
+        conn.close()

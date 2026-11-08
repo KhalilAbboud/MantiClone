@@ -5,20 +5,27 @@ from pathlib import Path
 
 from MantiClone.ingest.load import connect, default_embedder
 from MantiClone.retrieval import metrics as M
+from MantiClone.retrieval.rerank import default_reranker, passage_texts, rerank
 from MantiClone.retrieval.search import dense, fulltext, rrf
 
 QA = Path(__file__).with_name("qa_set.jsonl")
-DEPTH = 10  # candidates kept per method
+DEPTH = 10  # results kept per method
+CANDIDATES = 20  # pool handed to the reranker
 
 
-def run(conn, embed, qa_path=QA):
+def run(conn, embed, rerank_fn=None, qa_path=QA):
     qa = [json.loads(line) for line in qa_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     ranked = {"dense": {}, "fulltext": {}, "rrf": {}}
+    if rerank_fn:
+        ranked["rerank"] = {}
     for q in qa:
         vec = embed(["query: " + q["question"]])[0]
         d, f = dense(conn, vec, DEPTH), fulltext(conn, q["question"], DEPTH)
         ranked["dense"][q["id"]], ranked["fulltext"][q["id"]] = d, f
         ranked["rrf"][q["id"]] = rrf([d, f])[:DEPTH]
+        if rerank_fn:
+            pool = rrf([dense(conn, vec, CANDIDATES), fulltext(conn, q["question"], CANDIDATES)])[:CANDIDATES]
+            ranked["rerank"][q["id"]] = rerank(q["question"], pool, passage_texts(conn, pool), rerank_fn, DEPTH)
 
     print(f"{'method':<10} {'Recall@5':>9} {'Hit@5':>7} {'MRR@10':>8}")
     for name, runs in ranked.items():
@@ -29,14 +36,15 @@ def run(conn, embed, qa_path=QA):
         print(f"{name:<10} {sum(r)/n:>9.2f} {sum(h)/n:>7.2f} {sum(m)/n:>8.2f}")
 
     print("\nrank of the first relevant element per question (- = not in top 10)")
-    print(f"{'':<5}" + "".join(f"{q['id']:>5}" for q in qa))
+    print(f"{'':<7}" + "".join(f"{q['id']:>5}" for q in qa))
     for name, runs in ranked.items():
         cells = [M.first_gold_rank(runs[q["id"]], set(q["gold"])) for q in qa]
-        print(f"{name:<5}"[:5] + "".join(f"{(c if c and c <= DEPTH else '-'):>5}" for c in cells))
+        print(f"{name[:7]:<7}" + "".join(f"{(c if c and c <= DEPTH else '-'):>5}" for c in cells))
 
-    print("\nmisses at top 5 (rrf):")
+    last = list(ranked)[-1]
+    print(f"\nmisses at top 5 ({last}):")
     for q in qa:
-        top = ranked["rrf"][q["id"]][:5]
+        top = ranked[last][q["id"]][:5]
         if not set(q["gold"]) & set(top):
             print(f"  {q['id']} gold={q['gold']} got={top}")
     return ranked
@@ -44,4 +52,4 @@ def run(conn, embed, qa_path=QA):
 
 if __name__ == "__main__":
     with connect() as conn:
-        run(conn, default_embedder())
+        run(conn, default_embedder(), default_reranker())

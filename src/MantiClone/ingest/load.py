@@ -18,13 +18,17 @@ EQUIPMENT_TYPE = "SAN"
 ACL_GROUPS = ["maintenance"]  # single group for now; real per-document ACLs come with step 5
 
 
-def embedding_input(e: Element) -> str:
-    """What gets embedded: the section heading gives rows and chunks their context."""
+def passage_text(e: Element) -> str:
+    """What a model reads for an element: section heading + text (+ figure description when present)."""
     heading = e.meta.get("heading")
     body = f"{heading}\n{e.text}" if heading else e.text
     if e.meta.get("vlm_description"):  # machine-generated observation, searchable but never quoted as manual text
         body += "\n" + e.meta["vlm_description"]
-    return "passage: " + body
+    return body
+
+
+def embedding_input(e: Element) -> str:
+    return "passage: " + passage_text(e)
 
 
 def default_embedder():
