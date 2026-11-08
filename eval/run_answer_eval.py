@@ -40,6 +40,8 @@ def main():
             print(f"{r['id']:<4} {'PASS' if r['passed'] else 'FAIL'}  {r['status']:<21} cites={r['citations']} "
                   f"calls={r['llm_calls']} {r['seconds']}s" + "".join(f"\n       ! {p}" for p in problems))
             print(f"       {final.answer[:300]}")
+            for u in final.uncertainties:
+                print(f"       ? {u[:300]}")
     Path("eval/results").mkdir(parents=True, exist_ok=True)
     out_path = Path(f"eval/results/answers_{prompt['version']}.jsonl")
     out_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")

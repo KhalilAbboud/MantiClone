@@ -11,7 +11,7 @@ from MantiClone.generation.schema import AnswerOut
 from MantiClone.generation.synthesize import MAX_SOURCE_CHARS, build_messages, make_synthesize_fn
 from MantiClone.retrieval.evidence import Evidence
 
-PROMPT = yaml.safe_load((Path(__file__).parent.parent / "prompts" / "answer_v1.yaml").read_text(encoding="utf-8"))
+PROMPT = yaml.safe_load((Path(__file__).parent.parent / "prompts" / "answer_v2.yaml").read_text(encoding="utf-8"))
 
 
 def ev(eid="AL-01", text="AL-01 | Orange | Chemin FC degrade", page=5, description=None, modality="table_row"):

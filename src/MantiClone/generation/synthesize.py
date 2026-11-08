@@ -7,7 +7,7 @@ from MantiClone.retrieval.evidence import Evidence
 
 from .schema import AnswerOut
 
-MAX_SOURCE_CHARS = 8000  # keeps prompt + sources inside num_ctx; retrieved items come first
+MAX_SOURCE_CHARS = 6000  # prompt + examples + sources + answer must fit num_ctx (4096); retrieved first
 
 
 def _safe(text: str) -> str:
@@ -35,6 +35,15 @@ def format_sources(evidence: list[Evidence], max_chars: int = MAX_SOURCE_CHARS) 
     return kept
 
 
+def render_system(prompt: dict) -> str:
+    """System rules + worked examples (fictional content, kept in the prompt file so they can be tested)."""
+    text = prompt["system"].rstrip()
+    for ex in prompt.get("examples", []):
+        text += (f"\n\nExemple (contenu fictif, hors manuel)\nQuestion : {ex['question']}\nSOURCES :\n"
+                 f"{ex['sources'].strip()}\nRéponse : {json.dumps(ex['output'], ensure_ascii=False)}")
+    return text
+
+
 def build_messages(prompt: dict, question: str, evidence: list[Evidence], observations: dict | None,
                    feedback: str | None) -> list[dict]:
     kept = format_sources(evidence)
@@ -47,7 +56,7 @@ def build_messages(prompt: dict, question: str, evidence: list[Evidence], observ
     user += f"\n\nCitations autorisées : {json.dumps(allowed, ensure_ascii=False)}\n"
     if feedback:
         user += f"\nTa réponse précédente a été rejetée : {feedback}. Corrige-la en citant uniquement les sources ci-dessus.\n"
-    return [{"role": "system", "content": prompt["system"]}, {"role": "user", "content": user}]
+    return [{"role": "system", "content": render_system(prompt)}, {"role": "user", "content": user}]
 
 
 def make_synthesize_fn(client, model: str, prompt: dict):

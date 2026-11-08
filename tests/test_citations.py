@@ -36,3 +36,8 @@ def test_schema_rules():
     with pytest.raises(ValidationError):
         AnswerOut(status="needs_clarification", answer="x")  # no question
     AnswerOut(status="insufficient_evidence", answer="x")  # allowed without citations
+
+
+def test_status_is_the_last_field_so_the_model_decides_it_after_writing_the_answer():
+    fields = list(AnswerOut.model_json_schema()["properties"])
+    assert fields[0] == "answer" and fields[-1] == "status"

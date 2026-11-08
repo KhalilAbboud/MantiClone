@@ -13,11 +13,14 @@ class Citation(BaseModel):
 
 
 class AnswerOut(BaseModel):
-    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused"]
+    # Field order matters: constrained decoding writes the fields in this order. `status` comes last so the
+    # model decides it AFTER writing the answer; first, it committed to "insufficient_evidence" and then
+    # wrote a correct answer anyway (measured on v1 of the prompt).
     answer: str
     citations: list[Citation] = []
     uncertainties: list[str] = []
     clarification_question: str | None = None
+    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused"]
 
     @model_validator(mode="after")
     def _consistent(self):
