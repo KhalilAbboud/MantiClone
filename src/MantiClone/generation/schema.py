@@ -13,7 +13,7 @@ class Citation(BaseModel):
 
 
 class AnswerOut(BaseModel):
-    status: Literal["answered", "needs_clarification", "insufficient_evidence"]
+    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused"]
     answer: str
     citations: list[Citation] = []
     uncertainties: list[str] = []
