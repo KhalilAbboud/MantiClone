@@ -28,7 +28,8 @@ def conn():
                   "acl_groups, meta) VALUES ('TEST-DOC','X',%s,%s,%s,%s,%s,%s,%s::jsonb)",
                   (eid, page, modality, text, list(links), groups, meta))
 
-    add("T-ROW", 3, "table_row", "T-ROW | Orange | Chemin degrade", links=["T-FIG-A", "DIAG-T-01"])
+    add("T-ROW", 3, "table_row", "T-ROW | Orange | Chemin degrade", links=["T-FIG-A", "DIAG-T-01"],
+        meta='{"header": ["Code", "Etat", "Sens"], "heading": "4. Voyants"}')
     add("T-FIG-A", 5, "figure", "T-FIG-A : schema lie", meta='{"vlm_description": "Texte visible : HBA 1"}')
     add("t-s1", 4, "text", "Procedure DIAG-T-01 : verifier les chemins.")
     add("T-FIG-B", 3, "figure", "T-FIG-B : schema meme page")
@@ -46,6 +47,7 @@ def test_retrieved_first_then_links_then_same_page_figures(conn):
     assert ev[0].why == "retrieved #1"
     assert ev[1].why.startswith("linked from T-ROW") and ev[2].why.startswith("linked from T-ROW")
     assert "same page" in ev[3].why
+    assert (ev[0].header, ev[0].heading) == (["Code", "Etat", "Sens"], "4. Voyants")
     assert ev[1].description == "Texte visible : HBA 1"  # kept apart from .text
     assert ev[1].text == "T-FIG-A : schema lie"
 

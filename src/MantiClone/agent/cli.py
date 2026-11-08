@@ -1,19 +1,14 @@
 """Ask one question end to end.  Usage: python -m MantiClone.agent.cli "question" [--timeout 900]"""
 import argparse
-import os
 import time
-from pathlib import Path
 
-import yaml
 from dotenv import load_dotenv
-from ollama import Client
 
 from MantiClone.generation.citations import check_citations
-from MantiClone.generation.synthesize import make_synthesize_fn
-from MantiClone.ingest.load import connect, default_embedder
+from MantiClone.ingest.load import connect
 
-from .deps import make_retrieve_fn
-from .graph import AgentConfig, Deps, build_graph, run_agent
+from .graph import run_agent
+from .runtime import build_agent
 
 
 def main():
@@ -24,12 +19,8 @@ def main():
     ap.add_argument("--group", default="maintenance")
     args = ap.parse_args()
 
-    prompt = yaml.safe_load(Path("prompts/answer_v1.yaml").read_text(encoding="utf-8"))
-    model = os.environ.get("VLM_MODEL", "qwen3-vl:4b-instruct")
-    client = Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1800)
     with connect() as conn:
-        deps = Deps(make_retrieve_fn(conn, default_embedder()), make_synthesize_fn(client, model, prompt))
-        graph = build_graph(deps, AgentConfig(timeout_s=args.timeout))
+        graph, prompt, model = build_agent(conn, args.timeout)
         t0 = time.time()
         out = run_agent(graph, args.question, {"id": "cli", "groups": [args.group]})
         elapsed = time.time() - t0

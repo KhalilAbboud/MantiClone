@@ -22,11 +22,14 @@ class Evidence:
     image_path: str | None
     links: list[str]
     why: str
+    header: list[str] | None = None  # column names of the table a row comes from
+    heading: str | None = None  # section the element sits in
 
 
 def _evidence(row, why: str) -> Evidence:
     eid, doc, rev, page, modality, text, meta, image_path, links = row
-    return Evidence(eid, doc, rev, page, modality, text, meta.get("vlm_description"), image_path, links, why)
+    return Evidence(eid, doc, rev, page, modality, text, meta.get("vlm_description"), image_path, links, why,
+                    meta.get("header"), meta.get("heading"))
 
 
 def select_evidence(conn: psycopg.Connection, ranked: list[str], k: int = 5, max_items: int = 8,

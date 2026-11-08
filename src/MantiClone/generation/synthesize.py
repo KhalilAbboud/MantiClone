@@ -19,6 +19,10 @@ def format_sources(evidence: list[Evidence], max_chars: int = MAX_SOURCE_CHARS) 
     kept, used = [], 0
     for e in evidence:
         body = _safe(e.text)
+        if e.modality == "table_row":  # a bare row is ambiguous: show its section and column names
+            context = (f"Section : {_safe(e.heading)}\n" if e.heading else "")
+            context += f"Tableau, colonnes : {_safe(' | '.join(e.header))}\n" if e.header else ""
+            body = f"{context}Ligne : {body}"
         if e.description:
             body += ("\n[Description générée par un modèle de vision, observation non vérifiée, "
                      f"pas un extrait du manuel :\n{_safe(e.description)}]")

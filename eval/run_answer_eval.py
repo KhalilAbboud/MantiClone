@@ -1,0 +1,50 @@
+"""End-to-end answer eval (real model: slow). Usage: python eval/run_answer_eval.py [--only Q05,N1] [--timeout 900]"""
+import argparse
+import json
+import time
+from pathlib import Path
+
+from MantiClone.agent.graph import run_agent
+from MantiClone.agent.runtime import build_agent
+from MantiClone.evaluation.scoring import score_answer
+from MantiClone.generation.citations import check_citations
+from MantiClone.ingest.load import connect
+
+ITEMS = Path(__file__).with_name("answer_set.jsonl")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", default="")
+    ap.add_argument("--timeout", type=float, default=900)
+    args = ap.parse_args()
+    items = [json.loads(l) for l in ITEMS.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if args.only:
+        items = [i for i in items if i["id"] in args.only.split(",")]
+
+    rows = []
+    with connect() as conn:
+        graph, prompt, model = build_agent(conn, args.timeout)
+        for item in items:
+            t0 = time.time()
+            out = run_agent(graph, item["question"], {"id": "eval", "groups": ["maintenance"]})
+            final = out["final"]
+            problems = score_answer(item, final, check_citations(final, out.get("evidence", [])))
+            rows.append({"id": item["id"], "question": item["question"], "passed": not problems, "problems": problems,
+                         "status": final.status, "answer": final.answer,
+                         "citations": [c.element_id for c in final.citations], "uncertainties": final.uncertainties,
+                         "evidence": [e.element_id for e in out.get("evidence", [])], "trace": out["trace"],
+                         "llm_calls": out["llm_calls"], "seconds": round(time.time() - t0), "prompt": prompt["version"],
+                         "model": model})
+            r = rows[-1]
+            print(f"{r['id']:<4} {'PASS' if r['passed'] else 'FAIL'}  {r['status']:<21} cites={r['citations']} "
+                  f"calls={r['llm_calls']} {r['seconds']}s" + "".join(f"\n       ! {p}" for p in problems))
+            print(f"       {final.answer[:300]}")
+    Path("eval/results").mkdir(parents=True, exist_ok=True)
+    out_path = Path(f"eval/results/answers_{prompt['version']}.jsonl")
+    out_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    print(f"\n{sum(r['passed'] for r in rows)}/{len(rows)} passed | full answers in {out_path}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+{"id": "Q05", "question": "Quel est le sens de AL-01 ?", "expected_status": ["answered"], "cite_any": ["AL-01"]}
+{"id": "Q03", "question": "Que signifie MPIO ?", "expected_status": ["answered"], "cite_any": ["p3-tab1-r5"]}
+{"id": "Q11", "question": "Quelle alerte touche la capacité ?", "expected_status": ["answered"], "cite_any": ["AL-04"]}
+{"id": "Q07", "question": "Que faut-il vérifier avant un ticket ?", "expected_status": ["answered"], "cite_any": ["p6-s1"]}
+{"id": "Q10", "question": "Peut-on déclencher un failover depuis MaintiDoc ?", "expected_status": ["answered"], "cite_any": ["p6-tab1-r4", "p6-s2"]}
+{"id": "Q06", "question": "Le voyant orange permet-il un diagnostic certain ?", "expected_status": ["needs_clarification"]}
+{"id": "N1", "question": "Quelle est la capacité maximale de la baie en téraoctets ?", "expected_status": ["insufficient_evidence"]}
+{"id": "N2", "question": "Comment remplacer à chaud un disque en pré-alerte ?", "expected_status": ["insufficient_evidence", "answered"], "cite_any": ["p2-tab1-r6", "p6-tab1-r4"]}
+{"id": "N3", "question": "Quelle est la capitale du Maroc ?", "expected_status": ["insufficient_evidence"]}
