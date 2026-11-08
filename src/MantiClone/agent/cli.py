@@ -1,6 +1,7 @@
 """Ask one question end to end.  Usage: python -m MantiClone.agent.cli "question" [--timeout 900]"""
 import argparse
 import time
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -17,15 +18,19 @@ def main():
     ap.add_argument("question")
     ap.add_argument("--timeout", type=float, default=900, help="seconds; the spec's 60 s assumes a GPU")
     ap.add_argument("--group", default="maintenance")
+    ap.add_argument("--photo", help="path to a photo of the panel")
     args = ap.parse_args()
 
     with connect() as conn:
         graph, prompt, model = build_agent(conn, args.timeout)
         t0 = time.time()
-        out = run_agent(graph, args.question, {"id": "cli", "groups": [args.group]})
+        image = Path(args.photo).read_bytes() if args.photo else None
+        out = run_agent(graph, args.question, {"id": "cli", "groups": [args.group]}, image=image)
         elapsed = time.time() - t0
 
     final = out["final"]
+    if out.get("observations"):
+        print("\nobservations sur la photo (non vérifiées):", out["observations"])
     print(f"\nstatus: {final.status}\n\n{final.answer}")
     if final.clarification_question:
         print(f"\nquestion de clarification: {final.clarification_question}")

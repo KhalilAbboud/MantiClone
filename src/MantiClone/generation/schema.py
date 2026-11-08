@@ -20,7 +20,7 @@ class AnswerOut(BaseModel):
     citations: list[Citation] = []
     uncertainties: list[str] = []
     clarification_question: str | None = None
-    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused"]
+    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused", "escalate"]
 
     @model_validator(mode="after")
     def _consistent(self):

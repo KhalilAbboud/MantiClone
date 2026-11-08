@@ -41,7 +41,7 @@ class Fake:
         return d
 
     def graph(self, **cfg):
-        return build_graph(Deps(self.retrieve, self.synthesize, self.clock), AgentConfig(**cfg))
+        return build_graph(Deps(self.retrieve, self.synthesize, clock=self.clock), AgentConfig(**cfg))
 
 
 def test_normal_answer():

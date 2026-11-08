@@ -8,12 +8,13 @@ from MantiClone.retrieval.evidence import Evidence
 class AgentState(TypedDict, total=False):
     question: str
     user: dict  # {"id": str, "groups": list[str]}
-    observations: dict | None  # what the photo shows (slice 3); e.g. {"alarm_code": "AL-01"}
+    image: bytes | None  # the technician's photo
+    observations: dict | None  # what the photo shows, unverified; e.g. {"alarm_code": "AL-01"}
     deadline: float
     llm_calls: int
     retries: int
     feedback: str | None  # why the last draft was rejected; handed to the next attempt
-    clarification: dict | None  # {"question": str, "uncertainty": str}
+    triage: dict | None  # gate decision: {"kind": "clarify" | "escalate", ...}
     evidence: list[Evidence]
     draft: AnswerOut | None
     final: AnswerOut

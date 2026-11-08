@@ -1,4 +1,4 @@
-"""The MaintiDoc workflow. Routing, budgets and refusals are plain code; only `synthesize` calls a model."""
+"""The MaintiDoc workflow. Routing, budgets, refusals and hard stops are plain code; models only read and write."""
 from __future__ import annotations
 
 import re
@@ -18,6 +18,12 @@ from .state import AgentState
 
 LED_WORDS = re.compile(r"\b(voyants?|leds?|diodes?)\b")
 ALARM_CODE = re.compile(r"\bal-\d{2}\b")
+# Hard stops from the manual: AL-03 (ALARM-TAB-01) and the "Arret et escalade" section (volume access lost,
+# data integrity at risk). The assistant stops and hands over; it never tries to diagnose these.
+ESCALATE_CODES = {"al-03"}
+ESCALATE_PHRASES = re.compile(  # people write "le volume VOL-DB est indisponible": allow words in between
+    r"perte d'?acces aux volumes|integrite des donnees|"
+    r"\bvolumes?\b.{0,40}\bindisponib\w*|\bindisponib\w*.{0,20}\bvolumes?\b")
 
 
 @dataclass
@@ -29,48 +35,87 @@ class AgentConfig:
 
 @dataclass
 class Deps:
-    retrieve: Callable[[str, list[str]], list[Evidence]]  # (question, groups) -> evidence
+    retrieve: Callable[[str, list[str]], list[Evidence]]  # (query, groups) -> evidence
     synthesize: Callable[[str, list[Evidence], dict | None, str | None], AnswerOut]  # + observations, feedback
+    analyze: Callable[[bytes], dict] | None = None  # photo -> observations (needed only when a photo is sent)
     clock: Callable[[], float] = field(default=time.monotonic)
 
 
-def needs_clarification(question: str, observations: dict | None) -> dict | None:
-    """A lit LED alone never identifies the cause: without an alarm code the assistant must ask."""
-    if not LED_WORDS.search(normalize(question)):
-        return None
-    if ALARM_CODE.search(normalize(question)) or (observations or {}).get("alarm_code"):
-        return None
-    return {"question": "Pouvez-vous indiquer le code d'alarme affiché (par exemple AL-01), le modèle de "
-                        "l'équipement et le contexte du panneau (photo large de la face avant) ?",
-            "uncertainty": "Un voyant seul ne permet pas d'identifier la cause."}
+def triage(question: str, observations: dict | None) -> dict | None:
+    """Decide before any retrieval: escalate, ask for more, or go on. Safety first, then missing information."""
+    obs = observations or {}
+    code = (obs.get("alarm_code") or "").lower() or (ALARM_CODE.search(normalize(question)) or [None])[0]
+    q = normalize(question)
+    if code in ESCALATE_CODES or ESCALATE_PHRASES.search(q):
+        return {"kind": "escalate",
+                "message": "Arrêt du diagnostic automatisé : une alarme de volume indisponible, une perte d'accès aux "
+                           "volumes ou un risque pour l'intégrité des données doit être escaladé vers un technicien "
+                           "habilité ou le responsable SAN. Aucune action n'est lancée depuis l'assistant. "
+                           "Voir la section « Arrêt et escalade » et l'alarme AL-03 du manuel.",
+                "uncertainty": "Situation hors du périmètre documentaire de l'assistant."}
+    if obs and obs.get("readable") is False:
+        return {"kind": "clarify",
+                "question": "La photo n'est pas exploitable (floue, trop sombre ou mal cadrée). Pouvez-vous en envoyer "
+                            "une plus nette du panneau, avec le code d'alarme visible ?",
+                "uncertainty": "La photo n'a pas pu être lue de façon fiable."}
+    if LED_WORDS.search(q) and not code:
+        return {"kind": "clarify",
+                "question": "Pouvez-vous indiquer le code d'alarme affiché (par exemple AL-01), le modèle de "
+                            "l'équipement et le contexte du panneau (photo large de la face avant) ?",
+                "uncertainty": "Un voyant seul ne permet pas d'identifier la cause."}
+    return None
 
 
 def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
+    def out_of_budget(state: AgentState) -> str | None:
+        if state["llm_calls"] >= cfg.max_llm_calls:
+            return "budget d'appels au modèle atteint"
+        if deps.clock() > state["deadline"]:
+            return "délai de traitement dépassé"
+        return None
+
     def authz(state: AgentState):
         return {"trace": ["authz"], "deadline": deps.clock() + cfg.timeout_s, "llm_calls": 0, "retries": 0,
-                "feedback": None, "clarification": None, "draft": None}
+                "feedback": None, "triage": None, "draft": None}
 
     def refuse(state: AgentState):
         return {"trace": ["refuse"], "final": AnswerOut(
             status="refused", answer="Accès refusé : aucun groupe d'accès n'est autorisé pour cet utilisateur.")}
 
+    def analyze_image(state: AgentState):
+        """The photo is read by a model, so its observations are unverified; any failure counts as unreadable."""
+        update = {"trace": ["analyze_image"], "llm_calls": state["llm_calls"] + 1}
+        unreadable = {"readable": False, "notes": "analyse de la photo impossible"}
+        if out_of_budget(state):
+            return {**update, "llm_calls": state["llm_calls"], "observations": unreadable}
+        try:
+            obs = deps.analyze(state["image"])
+        except Exception as e:  # model, transport or schema failure: never guess from a photo we could not read
+            obs = {**unreadable, "notes": f"analyse de la photo impossible ({type(e).__name__})"}
+        return {**update, "observations": {**(state.get("observations") or {}), **obs}}
+
     def gate(state: AgentState):
-        return {"trace": ["gate"], "clarification": needs_clarification(state["question"], state.get("observations"))}
+        return {"trace": ["gate"], "triage": triage(state["question"], state.get("observations"))}
+
+    def escalate(state: AgentState):
+        t = state["triage"]
+        return {"trace": ["escalate"], "final": AnswerOut(
+            status="escalate", answer=t["message"], uncertainties=[t["uncertainty"]])}
 
     def clarify(state: AgentState):
-        c = state["clarification"]
+        t = state["triage"]
         return {"trace": ["clarify"], "final": AnswerOut(
             status="needs_clarification", answer="Information insuffisante pour répondre de façon fiable.",
-            uncertainties=[c["uncertainty"]], clarification_question=c["question"])}
+            uncertainties=[t["uncertainty"]], clarification_question=t["question"])}
 
     def retrieve(state: AgentState):
-        return {"trace": ["retrieve"], "evidence": deps.retrieve(state["question"], state["user"]["groups"])}
+        code = (state.get("observations") or {}).get("alarm_code")
+        query = f"{state['question']} {code}" if code else state["question"]  # the code read on the photo helps search
+        return {"trace": ["retrieve"], "evidence": deps.retrieve(query, state["user"]["groups"])}
 
     def synthesize(state: AgentState):
-        if state["llm_calls"] >= cfg.max_llm_calls:
-            return {"trace": ["synthesize"], "draft": None, "feedback": "budget d'appels au modèle atteint"}
-        if deps.clock() > state["deadline"]:
-            return {"trace": ["synthesize"], "draft": None, "feedback": "délai de traitement dépassé"}
+        if reason := out_of_budget(state):
+            return {"trace": ["synthesize"], "draft": None, "feedback": reason}
         update = {"trace": ["synthesize"], "llm_calls": state["llm_calls"] + 1, "feedback": None}
         try:
             update["draft"] = deps.synthesize(state["question"], state["evidence"], state.get("observations"),
@@ -104,25 +149,36 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def failed_or_next(state: AgentState, ok: str):
         if state.get("draft") is not None:
             return ok
-        budget_left = state["llm_calls"] < cfg.max_llm_calls and deps.clock() <= state["deadline"]
-        return "retry" if state["retries"] < cfg.max_retries and budget_left else "abstain"
+        return "retry" if state["retries"] < cfg.max_retries and not out_of_budget(state) else "abstain"
+
+    def after_authz(state: AgentState):
+        if not state["user"].get("groups"):
+            return "refuse"
+        return "analyze_image" if state.get("image") else "gate"
+
+    def after_gate(state: AgentState):
+        return {"escalate": "escalate", "clarify": "clarify"}.get((state["triage"] or {}).get("kind"), "retrieve")
 
     g = StateGraph(AgentState)
-    for name, fn in [("authz", authz), ("refuse", refuse), ("gate", gate), ("clarify", clarify),
-                     ("retrieve", retrieve), ("synthesize", synthesize), ("verify", verify),
-                     ("retry", retry), ("respond", respond), ("abstain", abstain)]:
+    for name, fn in [("authz", authz), ("refuse", refuse), ("analyze_image", analyze_image), ("gate", gate),
+                     ("escalate", escalate), ("clarify", clarify), ("retrieve", retrieve),
+                     ("synthesize", synthesize), ("verify", verify), ("retry", retry), ("respond", respond),
+                     ("abstain", abstain)]:
         g.add_node(name, fn)
     g.add_edge(START, "authz")
-    g.add_conditional_edges("authz", lambda s: "gate" if s["user"].get("groups") else "refuse")
-    g.add_conditional_edges("gate", lambda s: "clarify" if s["clarification"] else "retrieve")
+    g.add_conditional_edges("authz", after_authz)
+    g.add_edge("analyze_image", "gate")
+    g.add_conditional_edges("gate", after_gate)
     g.add_conditional_edges("retrieve", lambda s: "synthesize" if s["evidence"] else "abstain")
     g.add_conditional_edges("synthesize", lambda s: failed_or_next(s, "verify"))
     g.add_conditional_edges("verify", lambda s: failed_or_next(s, "respond"))
     g.add_edge("retry", "synthesize")
-    for end in ("refuse", "clarify", "respond", "abstain"):
+    for end in ("refuse", "escalate", "clarify", "respond", "abstain"):
         g.add_edge(end, END)
     return g.compile()
 
 
-def run_agent(graph, question: str, user: dict, observations: dict | None = None) -> AgentState:
-    return graph.invoke({"question": question, "user": user, "observations": observations, "trace": []})
+def run_agent(graph, question: str, user: dict, observations: dict | None = None,
+              image: bytes | None = None) -> AgentState:
+    return graph.invoke({"question": question, "user": user, "observations": observations, "image": image,
+                         "trace": []})
