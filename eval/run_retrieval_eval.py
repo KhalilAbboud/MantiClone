@@ -5,6 +5,7 @@ from pathlib import Path
 
 from MantiClone.ingest.load import connect, default_embedder
 from MantiClone.retrieval import metrics as M
+from MantiClone.retrieval.evidence import select_evidence
 from MantiClone.retrieval.rerank import default_reranker, passage_texts, rerank
 from MantiClone.retrieval.search import dense, fulltext, rrf
 
@@ -40,6 +41,18 @@ def run(conn, embed, rerank_fn=None, qa_path=QA):
     for name, runs in ranked.items():
         cells = [M.first_gold_rank(runs[q["id"]], set(q["gold"])) for q in qa]
         print(f"{name[:7]:<7}" + "".join(f"{(c if c and c <= DEPTH else '-'):>5}" for c in cells))
+
+    print("\nevidence handed to the answer step (rrf top 5 + linked elements + figures on the same page):")
+    recalls, hits, sizes, lost = [], [], [], []
+    for q in qa:
+        ev = {e.element_id for e in select_evidence(conn, ranked["rrf"][q["id"]])}
+        gold = set(q["gold"])
+        recalls.append(len(gold & ev) / len(gold)), hits.append(float(bool(gold & ev))), sizes.append(len(ev))
+        if gold - ev:
+            lost.append(f"  {q['id']} missing {sorted(gold - ev)}")
+    n = len(qa)
+    print(f"{'evidence':<10} {sum(recalls)/n:>9.2f} {sum(hits)/n:>7.2f}   (avg {sum(sizes)/n:.1f} items)")
+    print("\n".join(lost) or "  nothing missing")
 
     last = list(ranked)[-1]
     print(f"\nmisses at top 5 ({last}):")
