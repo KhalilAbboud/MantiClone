@@ -31,7 +31,8 @@ from MantiClone.agent.runtime import build_agent, load_prompt, make_client
 from MantiClone.generation.citations import check_citations
 from MantiClone.generation.schema import AnswerOut
 from MantiClone.generation.vision import clean_observations, prepare_image
-from MantiClone.ingest.load import EMBED_MODEL, connect, default_embedder
+from MantiClone.ingest.extract import Element
+from MantiClone.ingest.load import EMBED_MODEL, connect, default_embedder, embedding_input, load_pdf
 from MantiClone.retrieval.evidence import select_evidence
 from MantiClone.retrieval.search import (
     DEFAULT_GROUPS,
@@ -298,11 +299,12 @@ with col_head2:
     )
 
 # --- MAIN TABS ---
-tab_diag, tab_docs, tab_search, tab_eval = st.tabs([
+tab_diag, tab_docs, tab_search, tab_eval, tab_ingest = st.tabs([
     "💬 Assistant de Diagnostic",
     "📚 Base Documentaire & Schémas",
     "🔬 Laboratoire de Recherche RAG",
     "📊 Évaluation & Garde-Fous",
+    "📥 Ingestion & Base de Données",
 ])
 
 # =========================================================================
@@ -724,6 +726,81 @@ with tab_search:
         except Exception as e:
             st.error(f"Erreur lors de l'analyse : {e}")
 
+    # Section diagnostic ciblé (scripts/diagnose.py)
+    st.divider()
+    st.markdown("#### 🎯 Diagnostic d'Élément Cible (Deep Dive Similitude)")
+    st.caption("Analysez précisément pourquoi un élément attendu est ou n'est pas récupéré par la recherche vectorielle (comme `scripts/diagnose.py`).")
+
+    col_t1, col_t2 = st.columns([0.65, 0.35])
+    with col_t1:
+        diag_q = st.text_input("Question pour le diagnostic ciblé :", value="Quel est le sens de AL-01 ?", key="diag_target_q")
+    with col_t2:
+        target_eid = st.text_input("ID Élément attendu (ex: AL-01, FIG-02, INC-117) :", value="AL-01", key="diag_target_eid")
+
+    if st.button("🔬 Diagnostiquer l'Élément Cible", key="btn_diag_target"):
+        try:
+            with connect() as conn:
+                embedder = default_embedder()
+                q = embedder(["query: " + diag_q])[0]
+                ranked = dense(conn, q, 100)
+                rank = ranked.index(target_eid) + 1 if target_eid in ranked else None
+
+                target_row = conn.execute(
+                    "SELECT 1 - (t.embedding <=> %s) FROM text_embeddings t JOIN elements e ON e.id=t.element_pk "
+                    "WHERE e.element_id=%s", (q, target_eid)).fetchone()
+
+                if not target_row:
+                    st.warning(f"L'élément `{target_eid}` n'existe pas dans la base.")
+                else:
+                    target_cos = target_row[0]
+                    top_dense = conn.execute(
+                        "SELECT e.element_id, 1 - (t.embedding <=> %s) FROM text_embeddings t JOIN elements e ON e.id=t.element_pk "
+                        "ORDER BY t.embedding <=> %s LIMIT 5", (q, q)).fetchall()
+
+                    eid_db, page_db, mod_db, text_db, meta_db = conn.execute(
+                        "SELECT element_id, page, modality, text, meta FROM elements WHERE element_id=%s", (target_eid,)).fetchone()
+
+                    col_met1, col_met2, col_met3 = st.columns(3)
+                    with col_met1:
+                        st.metric("Rang Dense (Top 100)", f"#{rank}" if rank else "> 100")
+                    with col_met2:
+                        st.metric("Similarité Cosinus Cible", f"{target_cos:.4f}")
+                    with col_met3:
+                        st.metric("Top 1 Dense", f"{top_dense[0][0]} ({top_dense[0][1]:.4f})")
+
+                    st.markdown("**Top 5 Dense :** " + ", ".join(f"`{e}` ({s:.3f})" for e, s in top_dense))
+
+                    desc = meta_db.get("vlm_description")
+                    st.text_area("Texte / Légende de l'élément cible :", value=text_db, height=100)
+                    if desc:
+                        st.info(f"**Description VLM associée :**\n{desc}")
+
+                    # Matching tokens
+                    haystack = normalize(text_db + " " + (desc or ""))
+                    tokens = [t for t in (build_tsquery(diag_q) or "").split(" | ") if t]
+                    token_matches = {t: (t in haystack) for t in tokens}
+                    st.markdown(f"**Mots-clés de la question trouvés dans le texte/description :** `{token_matches}`")
+
+                    if desc:
+                        variants = {
+                            "Légende seule": text_db,
+                            "Description seule": desc,
+                            "Légende + Description (indexé)": None,
+                        }
+                        variant_scores = {}
+                        for name, body in variants.items():
+                            e_var = Element(eid_db, page_db, mod_db, text_db, meta=meta_db)
+                            if body is not None:
+                                e_var = Element(eid_db, page_db, mod_db, body, meta={k: v for k, v in meta_db.items() if k != "vlm_description"})
+                            sim = float(q @ embedder([embedding_input(e_var)])[0])
+                            variant_scores[name] = round(sim, 4)
+
+                        st.markdown("**Impact du mélange légende vs description VLM sur le cosinus :**")
+                        st.json(variant_scores)
+
+        except Exception as e:
+            st.error(f"Erreur lors du diagnostic ciblé : {e}")
+
 # =========================================================================
 # TAB 4: ÉVALUATION & GARDE-FOUS
 # =========================================================================
@@ -784,3 +861,4 @@ with tab_eval:
                 st.metric("Taux de réponse", f"{(v2_answered/len(v2_rows)*100):.1f}%" if v2_rows else "N/A")
             else:
                 st.caption("Fichier v2 introuvable.")
+

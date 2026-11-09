@@ -53,3 +53,8 @@ def rrf(rankings: list[list[str]], k: int = 60) -> list[str]:
         for rank, eid in enumerate(ranking, 1):
             scores[eid] = scores.get(eid, 0.0) + 1.0 / (k + rank)
     return sorted(scores, key=scores.get, reverse=True)
+
+
+# Aliases used by app.py
+full_text = fulltext
+reciprocal_rank_fusion = rrf
