@@ -17,6 +17,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="")
     ap.add_argument("--timeout", type=float, default=900)
+    ap.add_argument("--no-judge", action="store_true")
     args = ap.parse_args()
     items = [json.loads(l) for l in ITEMS.read_text(encoding="utf-8").splitlines() if l.strip()]
     if args.only:
@@ -24,7 +25,7 @@ def main():
 
     rows = []
     with connect() as conn:
-        graph, prompt, model = build_agent(conn, args.timeout)
+        graph, prompt, model = build_agent(conn, args.timeout, judge=not args.no_judge)
         for item in items:
             t0 = time.time()
             out = run_agent(graph, item["question"], {"id": "eval", "groups": ["maintenance"]})
@@ -43,7 +44,7 @@ def main():
             for u in final.uncertainties:
                 print(f"       ? {u[:300]}")
     Path("eval/results").mkdir(parents=True, exist_ok=True)
-    out_path = Path(f"eval/results/answers_{prompt['version']}.jsonl")
+    out_path = Path(f"eval/results/answers_{prompt['version']}{'' if args.no_judge else '_judge'}.jsonl")
     out_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
     print(f"\n{sum(r['passed'] for r in rows)}/{len(rows)} passed | full answers in {out_path}")
 

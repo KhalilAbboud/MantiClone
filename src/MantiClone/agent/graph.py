@@ -10,6 +10,7 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from MantiClone.generation.citations import check_citations
+from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.search import normalize
@@ -39,6 +40,7 @@ class Deps:
     synthesize: Callable[[str, list[Evidence], dict | None, str | None], AnswerOut]  # + observations, feedback
     analyze: Callable[[bytes], dict] | None = None  # photo -> observations (needed only when a photo is sent)
     clock: Callable[[], float] = field(default=time.monotonic)
+    judge: Callable[[AnswerOut, list[Evidence]], JudgeOut] | None = None  # None = structural check only
 
 
 def triage(question: str, observations: dict | None) -> dict | None:
@@ -76,7 +78,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def authz(state: AgentState):
         return {"trace": ["authz"], "deadline": deps.clock() + cfg.timeout_s, "llm_calls": 0, "retries": 0,
-                "feedback": None, "triage": None, "draft": None}
+                "feedback": None, "triage": None, "draft": None, "no_retry": False}
 
     def refuse(state: AgentState):
         return {"trace": ["refuse"], "final": AnswerOut(
@@ -132,7 +134,20 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if bad:
             why = "; ".join(f"{c.citation.element_id} ({c.reason})" for c in bad)
             return {"trace": ["verify"], "draft": None, "feedback": f"citations invalides : {why}"}
-        return {"trace": ["verify"]}
+        if deps.judge is None:
+            return {"trace": ["verify"]}
+        if reason := out_of_budget(state):  # citations cannot be checked in time: do not answer unchecked
+            return {"trace": ["verify"], "draft": None, "feedback": reason}
+        cited_ids = {c.element_id for c in draft.citations}
+        update = {"trace": ["verify"], "llm_calls": state["llm_calls"] + 1}
+        try:
+            verdict = deps.judge(draft, [e for e in state["evidence"] if e.element_id in cited_ids])
+        except Exception as e:  # unusable output, model or transport failure: retrying the ANSWER cannot repair it
+            detail = str(e) if isinstance(e, JudgeFailed) else type(e).__name__
+            return {**update, "draft": None, "no_retry": True,
+                    "feedback": f"vérification des citations impossible ({detail})"}
+        new_draft, why = apply_verdicts(draft, verdict)
+        return {**update, "draft": new_draft, "feedback": why}
 
     def retry(state: AgentState):
         return {"trace": ["retry"], "retries": state["retries"] + 1}
@@ -149,6 +164,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def failed_or_next(state: AgentState, ok: str):
         if state.get("draft") is not None:
             return ok
+        if state.get("no_retry"):
+            return "abstain"
         return "retry" if state["retries"] < cfg.max_retries and not out_of_budget(state) else "abstain"
 
     def after_authz(state: AgentState):
