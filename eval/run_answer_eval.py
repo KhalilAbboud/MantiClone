@@ -34,7 +34,7 @@ def main():
             rows.append({"id": item["id"], "question": item["question"], "passed": not problems, "problems": problems,
                          "status": final.status, "answer": final.answer,
                          "citations": [c.element_id for c in final.citations], "uncertainties": final.uncertainties,
-                         "evidence": [e.element_id for e in out.get("evidence", [])], "trace": out["trace"],
+                         "evidence": [e.element_id for e in out.get("evidence", [])], "judge_notes": out.get("judge_notes", []), "trace": out["trace"],
                          "llm_calls": out["llm_calls"], "seconds": round(time.time() - t0), "prompt": prompt["version"],
                          "model": model})
             r = rows[-1]
@@ -43,6 +43,8 @@ def main():
             print(f"       {final.answer[:300]}")
             for u in final.uncertainties:
                 print(f"       ? {u[:300]}")
+            for n in out.get("judge_notes", []):
+                print(f"       ~ {n[:200]}")
     Path("eval/results").mkdir(parents=True, exist_ok=True)
     out_path = Path(f"eval/results/answers_{prompt['version']}{'' if args.no_judge else '_judge'}.jsonl")
     out_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")

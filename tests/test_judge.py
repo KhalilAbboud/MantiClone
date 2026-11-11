@@ -49,10 +49,12 @@ def test_no_supporting_source_rejects_the_answer():
     assert new is None and "aucune source" in why
 
 
-def test_an_unsupported_claim_rejects_the_answer_even_when_a_source_supports_part_of_it():
+def test_unsupported_claims_are_advisory_unless_blocking_is_requested():
     out = verdict(**{"AL-01": True})
     out.unsupported_claims = ["assigné automatiquement au responsable"]
-    new, why = apply_verdicts(draft("AL-01"), out)
+    new, why = apply_verdicts(draft("AL-01"), out)  # default: a noisy claim flag does not discard a supported answer
+    assert why is None and [c.element_id for c in new.citations] == ["AL-01"]
+    new, why = apply_verdicts(draft("AL-01"), out, block_on_claims=True)
     assert new is None and "assigné automatiquement" in why
 
 
@@ -130,11 +132,20 @@ def test_over_citation_is_pruned_to_the_supporting_sources():
     assert out["llm_calls"] == 2 and f.judge_inputs == [["AL-01", "AL-04"]]  # the judge reads only what was cited
 
 
-def test_an_unsupported_claim_triggers_one_retry_with_the_claim_as_feedback():
+def test_by_default_a_flagged_claim_does_not_block_the_answer_and_is_kept_as_a_note():
+    flagged = verdict(**{"AL-01": True})
+    flagged.unsupported_claims = ["attendre l'approbation explicite"]  # the false alarm seen on Q07
+    f = Fake([draft("AL-01")], [flagged])
+    out = f.run()
+    assert out["final"].status == "answered" and out["llm_calls"] == 2  # no retry, no lost minutes
+    assert out["judge_notes"] == ["attendre l'approbation explicite"]
+
+
+def test_when_blocking_is_requested_an_unsupported_claim_triggers_one_retry_with_the_claim_as_feedback():
     bad = verdict(**{"AL-01": True})
     bad.unsupported_claims = ["exige un remplacement"]
     f = Fake([draft("AL-01"), draft("AL-01")], [bad, verdict(**{"AL-01": True})])
-    out = f.run()
+    out = f.run(block_on_unsupported_claims=True)
     assert out["final"].status == "answered" and out["llm_calls"] == 4
     assert "exige un remplacement" in f.synth_feedback[1]
 

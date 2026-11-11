@@ -41,6 +41,10 @@ def main():
         print("\ncitations:")
         for c in final.citations:
             print(f"  {'OK ' if by_id[c.element_id].ok else 'KO '} {c.document_id} p{c.page} {c.element_id}")
+    if out.get("judge_notes"):
+        print("\nvérification automatique (indicatif, peut contenir de fausses alertes) :")
+        for note in out["judge_notes"]:
+            print(f"  - {note}")
     for u in final.uncertainties:
         print(f"incertitude: {u}")
     print("\nevidence:", ", ".join(f"{e.element_id} ({e.why})" for e in out.get("evidence", [])) or "-")

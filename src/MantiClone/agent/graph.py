@@ -32,6 +32,7 @@ class AgentConfig:
     max_llm_calls: int = 6  # the spec's targets; a slow laptop raises timeout_s, not the call count
     max_retries: int = 1
     timeout_s: float = 60.0
+    block_on_unsupported_claims: bool = False  # claim-level flags of a small judge are noisy: advisory by default
 
 
 @dataclass
@@ -78,7 +79,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def authz(state: AgentState):
         return {"trace": ["authz"], "deadline": deps.clock() + cfg.timeout_s, "llm_calls": 0, "retries": 0,
-                "feedback": None, "triage": None, "draft": None, "no_retry": False}
+                "feedback": None, "triage": None, "draft": None, "no_retry": False, "judge_notes": []}
 
     def refuse(state: AgentState):
         return {"trace": ["refuse"], "final": AnswerOut(
@@ -146,8 +147,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             detail = str(e) if isinstance(e, JudgeFailed) else type(e).__name__
             return {**update, "draft": None, "no_retry": True,
                     "feedback": f"vérification des citations impossible ({detail})"}
-        new_draft, why = apply_verdicts(draft, verdict)
-        return {**update, "draft": new_draft, "feedback": why}
+        new_draft, why = apply_verdicts(draft, verdict, cfg.block_on_unsupported_claims)
+        return {**update, "draft": new_draft, "feedback": why, "judge_notes": verdict.unsupported_claims}
 
     def retry(state: AgentState):
         return {"trace": ["retry"], "retries": state["retries"] + 1}

@@ -18,5 +18,6 @@ class AgentState(TypedDict, total=False):
     triage: dict | None  # gate decision: {"kind": "clarify" | "escalate", ...}
     evidence: list[Evidence]
     draft: AnswerOut | None
+    judge_notes: list[str]  # claims the automatic check could not confirm: advisory, may be false alarms
     final: AnswerOut
     trace: Annotated[list[str], operator.add]  # node names in the order they ran

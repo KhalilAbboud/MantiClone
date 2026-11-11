@@ -29,13 +29,16 @@ class JudgeOut(BaseModel):
     unsupported_claims: list[str] = []
 
 
-def apply_verdicts(draft: AnswerOut, out: JudgeOut) -> tuple[AnswerOut | None, str | None]:
-    """Returns (answer with only the supporting citations, None) or (None, why it was rejected)."""
+def apply_verdicts(draft: AnswerOut, out: JudgeOut, block_on_claims: bool = False) -> tuple[AnswerOut | None, str | None]:
+    """Returns (answer with only the supporting citations, None) or (None, why it was rejected).
+
+    Citation verdicts are reliable on a 4B judge (14/14 on the labelled cases); claim-level flags are not (6/8, with
+    false alarms on correct answers), so unsupported claims only block when `block_on_claims` is set."""
     supported = {v.element_id for v in out.verdicts if v.supports}  # no verdict = not supported
     kept = [c for c in draft.citations if c.element_id in supported]
     if not kept:
         return None, "aucune source citée ne soutient la réponse"
-    if out.unsupported_claims:
+    if block_on_claims and out.unsupported_claims:
         return None, "affirmations non soutenues par les sources citées : " + " ; ".join(out.unsupported_claims)
     return draft.model_copy(update={"citations": kept}), None
 
