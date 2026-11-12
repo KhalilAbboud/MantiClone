@@ -171,3 +171,4 @@ def extract_ticket_proposal(
                               description=(text or "Intervention requise.")[:2000])
     except ValidationError:
         return None
+
