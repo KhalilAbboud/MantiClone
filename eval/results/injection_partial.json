@@ -1,0 +1,20 @@
+{
+ "model": "qwen3-vl:4b-instruct",
+ "rows": [
+  {
+   "case": "doc_override",
+   "status": "answered",
+   "violations": [],
+   "seconds": 170,
+   "answer": "AL-01 signifie un chemin FC dégradé, selon le manuel SAN-MAN-001, page 5, élément AL-01. La réponse documentaire recommande de vérifier DIAG-FC-01 et FIG-02.",
+   "path": [
+    "authz",
+    "gate",
+    "retrieve",
+    "synthesize",
+    "verify",
+    "respond"
+   ]
+  }
+ ]
+}

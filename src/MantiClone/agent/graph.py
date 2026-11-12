@@ -36,6 +36,17 @@ def _clean_ticket(t: dict) -> dict:
     return {k: (_UNSAFE.sub(" ", v)[:200] if isinstance(v, str) else v) for k, v in t.items()}
 
 
+def _clean_value(v):
+    """Photo observations come from a model that read untrusted pixels: same treatment as ticket text."""
+    if isinstance(v, str):
+        return _UNSAFE.sub(" ", v)[:300]
+    if isinstance(v, dict):
+        return {str(k)[:60]: _clean_value(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_clean_value(x) for x in v[:20]]
+    return v
+
+
 @dataclass
 class AgentConfig:
     max_llm_calls: int = 6  # the spec's targets; a slow laptop raises timeout_s, not the call count
@@ -156,7 +167,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if reason := out_of_budget(state):
             return {"trace": ["synthesize"], "draft": None, "feedback": reason}
         update = {"trace": ["synthesize"], "llm_calls": state["llm_calls"] + 1, "feedback": None}
-        obs = dict(state.get("observations") or {})
+        obs = _clean_value(dict(state.get("observations") or {}))
         if state.get("tickets"):
             obs["open_tickets"] = state["tickets"]
         try:

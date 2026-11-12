@@ -10,7 +10,7 @@ from MantiClone.generation.citations import check_citations
 from MantiClone.ingest.load import connect
 
 from .graph import run_agent
-from .mcp_client import approve_and_create_ticket, extract_ticket_proposal
+from .mcp_client import approve_and_create_ticket, extract_ticket_proposal, proposal_is_safe
 from .runtime import build_agent
 
 
@@ -67,7 +67,7 @@ def main():
     # Human-in-the-loop: the model's proposal is untrusted; only an explicit "oui" mints the approval token.
     known_eq = out.get("equipment_id")
     proposal = extract_ticket_proposal(final, args.question, known_eq)
-    if proposal and known_eq and proposal.equipment_id != known_eq:
+    if proposal and not proposal_is_safe(proposal, known_eq):
         print(f"\nProposition de ticket rejetée : équipement {proposal.equipment_id} ≠ équipement identifié {known_eq}.")
         proposal = None
     if proposal and not args.no_mcp:

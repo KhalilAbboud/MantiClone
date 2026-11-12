@@ -148,6 +148,11 @@ def approve_and_create_ticket(
     return mcp.create_ticket_sync(equipment_id, title, description, approval_token, auth_token)
 
 
+def proposal_is_safe(proposal: Any, known_equipment_id: str | None) -> bool:
+    """A proposal is untrusted model output: it may only target the equipment the request is about."""
+    return proposal is not None and (not known_equipment_id or proposal.equipment_id == known_equipment_id)
+
+
 def extract_ticket_proposal(
     final_answer: Any,
     question: str,
@@ -171,4 +176,3 @@ def extract_ticket_proposal(
                               description=(text or "Intervention requise.")[:2000])
     except ValidationError:
         return None
-
