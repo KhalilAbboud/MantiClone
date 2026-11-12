@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from MantiClone.generation.citations import check_citations
 from MantiClone.ingest.load import connect
 
+from .audit import AuditLog, ticket_fields
 from .graph import run_agent
 from .mcp_client import approve_and_create_ticket, extract_ticket_proposal, proposal_is_safe
 from .runtime import build_agent
@@ -36,6 +37,10 @@ def main():
         elapsed = time.time() - t0
 
     final = out["final"]
+    user = {"id": args.user, "groups": [args.group]}
+    audit = AuditLog()
+    rid = audit.log_request(out, user, args.question, elapsed, prompt=prompt["version"], model=model,
+                            judge=not args.no_judge)
     if out.get("equipment_id"):
         print(f"\néquipement identifié: {out['equipment_id']}")
     if out.get("tickets"):
@@ -78,12 +83,15 @@ def main():
         print(f"  Équipement  : {proposal.equipment_id}")
         print(f"  Titre       : {proposal.title}")
         print(f"  Description : {proposal.description}")
+        audit.log_event("ticket_proposed", user, request_id=rid, **ticket_fields(proposal))
         print("=" * 60)
         try:
             reply = input("\nApprouver et créer ce ticket ? [o/N] : ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             reply = ""
         should_create = reply in ("o", "oui", "y", "yes")
+        audit.log_event("ticket_approved" if should_create else "ticket_declined", user, request_id=rid,
+                        **ticket_fields(proposal))
 
         if should_create:
             try:
@@ -101,8 +109,11 @@ def main():
                 print(f"  Équipement  : {ticket_res.get('equipment_id')}")
                 print(f"  Titre       : {ticket_res.get('title')}")
                 print(f"  Créé par    : {ticket_res.get('created_by')}")
+                audit.log_event("ticket_created", user, request_id=rid, ticket_id=ticket_res.get("ticket_id"),
+                                duplicate=bool(ticket_res.get("duplicate")))
             except Exception as e:
                 print(f"\n❌ Échec de la création du ticket via MCP : {e}")
+                audit.log_event("ticket_failed", user, request_id=rid, error=type(e).__name__)
         else:
             print("\n❌ Création du ticket annulée par l'opérateur (aucune modification).")
 
