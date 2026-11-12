@@ -1,5 +1,8 @@
 """Ask one question end to end.  Usage: python -m MantiClone.agent.cli "question" [--timeout 900]"""
 import argparse
+import getpass
+import os
+import sys
 import textwrap
 import time
 from pathlib import Path
@@ -11,6 +14,7 @@ from MantiClone.ingest.load import connect
 
 from .audit import AuditLog, ticket_fields
 from .graph import run_agent
+from .login import LoginError, UserStore
 from .mcp_client import approve_and_create_ticket, extract_ticket_proposal, proposal_is_safe
 from .runtime import build_agent
 
@@ -20,25 +24,33 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("question")
     ap.add_argument("--timeout", type=float, default=900, help="seconds; the spec's 60 s assumes a GPU")
-    ap.add_argument("--group", default="maintenance")
-    ap.add_argument("--user", default="tech-cli", help="operator identity")
+    ap.add_argument("--user", default=os.environ.get("MAINTIDOC_USER"), help="login name (groups come from the user store)")
     ap.add_argument("--photo", help="path to a photo of the panel")
     ap.add_argument("--equipment", help="equipment ID (e.g. SAN-LAB-2000)")
     ap.add_argument("--no-judge", action="store_true", help="skip the semantic citation check (faster)")
     ap.add_argument("--no-mcp", action="store_true", help="skip MCP ticket context enrichment")
     args = ap.parse_args()
 
+    audit = AuditLog()
+    if not args.user:
+        ap.error("--user is required (or set MAINTIDOC_USER)")
+    password = os.environ.get("MAINTIDOC_PASSWORD") or getpass.getpass(f"Mot de passe pour {args.user} : ")
+    try:
+        user = UserStore().authenticate(args.user, password)
+    except LoginError as e:
+        audit.log_event("login_failed", {"id": args.user, "groups": []}, reason=e.kind)
+        sys.exit(f"Connexion refusée : {e}")
+    audit.log_event("login_ok", user)
+
     with connect() as conn:
         graph, prompt, model = build_agent(conn, args.timeout, judge=not args.no_judge, mcp=not args.no_mcp)
         t0 = time.time()
         image = Path(args.photo).read_bytes() if args.photo else None
-        out = run_agent(graph, args.question, {"id": args.user, "groups": [args.group]}, image=image,
+        out = run_agent(graph, args.question, user, image=image,
                         equipment_id=args.equipment)
         elapsed = time.time() - t0
 
     final = out["final"]
-    user = {"id": args.user, "groups": [args.group]}
-    audit = AuditLog()
     rid = audit.log_request(out, user, args.question, elapsed, prompt=prompt["version"], model=model,
                             judge=not args.no_judge)
     if out.get("equipment_id"):
@@ -99,8 +111,8 @@ def main():
                     equipment_id=proposal.equipment_id,
                     title=proposal.title,
                     description=proposal.description,
-                    user_id=args.user,
-                    groups=[args.group],
+                    user_id=user["id"],
+                    groups=user["groups"],
                 )
                 dup_str = " (déjà existant / idempotent)" if ticket_res.get("duplicate") else ""
                 print(f"\n✅ Ticket créé avec succès via MCP{dup_str} :")
