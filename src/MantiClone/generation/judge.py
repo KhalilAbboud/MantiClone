@@ -34,7 +34,10 @@ def apply_verdicts(draft: AnswerOut, out: JudgeOut, block_on_claims: bool = Fals
 
     Citation verdicts are reliable on a 4B judge (14/14 on the labelled cases); claim-level flags are not (6/8, with
     false alarms on correct answers), so unsupported claims only block when `block_on_claims` is set."""
-    supported = {v.element_id for v in out.verdicts if v.supports}  # no verdict = not supported
+    verdicts: dict[str, bool] = {}
+    for v in out.verdicts:  # same id in two documents: every verdict for it must support (conservative)
+        verdicts[v.element_id] = verdicts.get(v.element_id, True) and v.supports
+    supported = {eid for eid, ok in verdicts.items() if ok}  # no verdict = not supported
     kept = [c for c in draft.citations if c.element_id in supported]
     if not kept:
         return None, "aucune source citée ne soutient la réponse"

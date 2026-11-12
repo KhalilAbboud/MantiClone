@@ -32,15 +32,23 @@ def _evidence(row, why: str) -> Evidence:
                     meta.get("header"), meta.get("heading"))
 
 
-def select_evidence(conn: psycopg.Connection, ranked: list[str], k: int = 5, max_items: int = 8,
+def select_evidence(conn: psycopg.Connection, ranked: list, k: int = 5, max_items: int = 8,
                     max_figures: int = 2, groups=DEFAULT_GROUPS) -> list[Evidence]:
-    """Retrieved elements always come first; expansions fill the remaining budget in a fixed order."""
-    rows = {r[0]: r for r in conn.execute(
-        f"SELECT {COLS} FROM elements WHERE element_id = ANY(%s) AND acl_groups && %s", (ranked[:k], groups)).fetchall()}
-    chosen: dict[str, Evidence] = {}
-    for rank, eid in enumerate(ranked[:k], 1):
-        if eid in rows:
-            chosen[eid] = _evidence(rows[eid], f"retrieved #{rank}")
+    """Retrieved elements always come first; expansions fill the remaining budget in a fixed order.
+    `ranked` holds (document_id, element_id) keys; a bare element id is still accepted (first match)."""
+    top = ranked[:k]
+    ids = [x[1] if isinstance(x, tuple) else x for x in top]
+    found = conn.execute(f"SELECT {COLS} FROM elements WHERE element_id = ANY(%s) AND acl_groups && %s ORDER BY id",
+                         (ids, groups)).fetchall()
+    by_key = {(r[1], r[0]): r for r in found}
+    by_id: dict[str, tuple] = {}
+    for r in found:
+        by_id.setdefault(r[0], r)
+    chosen: dict[tuple[str, str], Evidence] = {}
+    for rank, x in enumerate(top, 1):
+        row = by_key.get(x) if isinstance(x, tuple) else by_id.get(x)
+        if row:
+            chosen.setdefault((row[1], row[0]), _evidence(row, f"retrieved #{rank}"))
     retrieved = list(chosen.values())
 
     def room(modality: str) -> bool:
@@ -48,8 +56,8 @@ def select_evidence(conn: psycopg.Connection, ranked: list[str], k: int = 5, max
         return len(chosen) < max_items and (modality != "figure" or figures < max_figures)
 
     def add(row, why: str):
-        if row and row[0] not in chosen and room(row[4]):
-            chosen[row[0]] = _evidence(row, why)
+        if row and (row[1], row[0]) not in chosen and room(row[4]):
+            chosen[(row[1], row[0])] = _evidence(row, why)
 
     for src in retrieved:  # 1) elements the retrieved ones point to (AL-01 -> FIG-02, DIAG-FC-01 ...)
         for link in src.links:

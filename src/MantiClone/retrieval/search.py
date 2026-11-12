@@ -27,28 +27,38 @@ def build_tsquery(question: str) -> str | None:
     return " | ".join(tokens) if tokens else None
 
 
-def dense(conn: psycopg.Connection, query_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[str]:
+def dense_keys(conn: psycopg.Connection, query_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[tuple[str, str]]:
+    """(document_id, element_id): element ids are unique per document only."""
     rows = conn.execute(
-        "SELECT e.element_id FROM text_embeddings t JOIN elements e ON e.id = t.element_pk "
+        "SELECT e.document_id, e.element_id FROM text_embeddings t JOIN elements e ON e.id = t.element_pk "
         "WHERE e.acl_groups && %s ORDER BY t.embedding <=> %s LIMIT %s",
         (groups, query_vec, k)).fetchall()
-    return [r[0] for r in rows]
+    return [(r[0], r[1]) for r in rows]
 
 
-def fulltext(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS) -> list[str]:
+def fulltext_keys(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS) -> list[tuple[str, str]]:
     q = build_tsquery(question)
     if q is None:
         return []
     rows = conn.execute(
-        "SELECT e.element_id FROM elements e, to_tsquery('simple', %s) q "
+        "SELECT e.document_id, e.element_id FROM elements e, to_tsquery('simple', %s) q "
         "WHERE e.tsv @@ q AND e.acl_groups && %s ORDER BY ts_rank(e.tsv, q) DESC LIMIT %s",
         (q, groups, k)).fetchall()
-    return [r[0] for r in rows]
+    return [(r[0], r[1]) for r in rows]
 
 
-def rrf(rankings: list[list[str]], k: int = 60) -> list[str]:
-    """Reciprocal Rank Fusion over ranked id lists."""
-    scores: dict[str, float] = {}
+def dense(conn: psycopg.Connection, query_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[str]:
+    """Bare element ids (eval/legacy callers). The agent uses dense_keys."""
+    return [eid for _, eid in dense_keys(conn, query_vec, k, groups)]
+
+
+def fulltext(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS) -> list[str]:
+    return [eid for _, eid in fulltext_keys(conn, question, k, groups)]
+
+
+def rrf(rankings: list[list], k: int = 60) -> list:
+    """Reciprocal Rank Fusion over ranked lists of any hashable ids (bare ids or (document_id, element_id))."""
+    scores: dict = {}
     for ranking in rankings:
         for rank, eid in enumerate(ranking, 1):
             scores[eid] = scores.get(eid, 0.0) + 1.0 / (k + rank)

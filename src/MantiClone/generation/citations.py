@@ -16,14 +16,15 @@ class CitationCheck:
 
 
 def check_citations(answer: AnswerOut, evidence: list[Evidence]) -> list[CitationCheck]:
-    by_id = {e.element_id: e for e in evidence}
+    by_key = {(e.document_id, e.element_id): e for e in evidence}  # ids are unique per document only
     out = []
     for c in answer.citations:
-        e = by_id.get(c.element_id)
+        e = by_key.get((c.document_id, c.element_id))
         if e is None:
-            out.append(CitationCheck(c, False, "element was not in the retrieved evidence"))
-        elif e.document_id != c.document_id:
-            out.append(CitationCheck(c, False, f"wrong document (element is in {e.document_id})"))
+            other = next((x for x in evidence if x.element_id == c.element_id), None)
+            reason = (f"wrong document (element is in {other.document_id})" if other
+                      else "element was not in the retrieved evidence")
+            out.append(CitationCheck(c, False, reason))
         elif e.page != c.page:
             out.append(CitationCheck(c, False, f"wrong page (element is on page {e.page})"))
         else:

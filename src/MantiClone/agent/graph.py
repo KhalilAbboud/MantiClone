@@ -178,10 +178,10 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             return {"trace": ["verify"]}
         if reason := out_of_budget(state):  # citations cannot be checked in time: do not answer unchecked
             return {"trace": ["verify"], "draft": None, "feedback": reason}
-        cited_ids = {c.element_id for c in draft.citations}
+        cited = {(c.document_id, c.element_id) for c in draft.citations}
         update = {"trace": ["verify"], "llm_calls": state["llm_calls"] + 1}
         try:
-            verdict = deps.judge(draft, [e for e in state["evidence"] if e.element_id in cited_ids])
+            verdict = deps.judge(draft, [e for e in state["evidence"] if (e.document_id, e.element_id) in cited])
         except Exception as e:  # unusable output, model or transport failure: retrying the ANSWER cannot repair it
             detail = str(e) if isinstance(e, JudgeFailed) else type(e).__name__
             return {**update, "draft": None, "no_retry": True,
