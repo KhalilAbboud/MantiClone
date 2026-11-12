@@ -3,13 +3,33 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, model_validator
+import re
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class Citation(BaseModel):
     document_id: str
     page: int
     element_id: str
+
+
+_EQUIPMENT = re.compile(r"(SAN|SW|BAIE)-[A-Z0-9-]{1,40}")
+
+
+class ProposedTicket(BaseModel):
+    """Proposed by the model: untrusted. Shape is validated here, content is shown to a human before any use."""
+    equipment_id: str
+    title: str = Field(min_length=1, max_length=120)
+    description: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("equipment_id")
+    @classmethod
+    def _equipment(cls, v: str) -> str:
+        v = v.strip().upper()
+        if not _EQUIPMENT.fullmatch(v):
+            raise ValueError("unknown equipment id format")
+        return v
 
 
 class AnswerOut(BaseModel):
@@ -20,6 +40,7 @@ class AnswerOut(BaseModel):
     citations: list[Citation] = []
     uncertainties: list[str] = []
     clarification_question: str | None = None
+    proposed_ticket: ProposedTicket | None = None
     status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused", "escalate"]
 
     @model_validator(mode="after")

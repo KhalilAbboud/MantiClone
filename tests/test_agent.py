@@ -167,3 +167,41 @@ def test_real_retrieval_feeds_the_graph():
     finally:
         conn.rollback()
         conn.close()
+
+
+def test_mcp_enrichment_when_equipment_is_detected():
+    fake_tickets = [{"ticket_id": "INC-104", "title": "Erreur FC-01", "status": "open"}]
+    called_with = []
+
+    def fake_fetch(eq_id, user):
+        called_with.append((eq_id, user))
+        return fake_tickets
+
+    f = Fake([answered(cite())])
+    deps = Deps(f.retrieve, f.synthesize, clock=f.clock, fetch_tickets=fake_fetch)
+    g = build_graph(deps)
+
+    # Question mentioning SAN-LAB-2000
+    out = run_agent(g, "Quel est le problème sur SAN-LAB-2000 avec AL-01 ?", USER)
+    assert out["final"].status == "answered"
+    assert "enrich_mcp" in out["trace"]
+    assert out["equipment_id"] == "SAN-LAB-2000"
+    assert out["tickets"] == fake_tickets
+    assert called_with == [("SAN-LAB-2000", USER)]
+
+
+def test_mcp_enrichment_with_explicit_equipment_id():
+    fake_tickets = [{"ticket_id": "INC-117", "title": "Voyant orange", "status": "open"}]
+
+    def fake_fetch(eq_id, user):
+        return fake_tickets
+
+    f = Fake([answered(cite())])
+    deps = Deps(f.retrieve, f.synthesize, clock=f.clock, fetch_tickets=fake_fetch)
+    g = build_graph(deps)
+
+    out = run_agent(g, "Quel est le problème avec AL-01 ?", USER, equipment_id="SAN-PROD-01")
+    assert out["equipment_id"] == "SAN-PROD-01"
+    assert out["tickets"] == fake_tickets
+    assert "enrich_mcp" in out["trace"]
+

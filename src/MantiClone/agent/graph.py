@@ -19,6 +19,7 @@ from .state import AgentState
 
 LED_WORDS = re.compile(r"\b(voyants?|leds?|diodes?)\b")
 ALARM_CODE = re.compile(r"\bal-\d{2}\b")
+EQUIPMENT_RE = re.compile(r"\b(SAN-[A-Z0-9-]+|SW-[A-Z0-9-]+|BAIE-[A-Z0-9-]+)\b", re.IGNORECASE)
 # Hard stops from the manual: AL-03 (ALARM-TAB-01) and the "Arret et escalade" section (volume access lost,
 # data integrity at risk). The assistant stops and hands over; it never tries to diagnose these.
 ESCALATE_CODES = {"al-03"}
@@ -27,10 +28,19 @@ ESCALATE_PHRASES = re.compile(  # people write "le volume VOL-DB est indisponibl
     r"\bvolumes?\b.{0,40}\bindisponib\w*|\bindisponib\w*.{0,20}\bvolumes?\b")
 
 
+_UNSAFE = re.compile(r"[<>\x00-\x1f]")
+
+
+def _clean_ticket(t: dict) -> dict:
+    """Ticket text comes from a service, not from us: strip markup/control chars and cap length before the prompt."""
+    return {k: (_UNSAFE.sub(" ", v)[:200] if isinstance(v, str) else v) for k, v in t.items()}
+
+
 @dataclass
 class AgentConfig:
     max_llm_calls: int = 6  # the spec's targets; a slow laptop raises timeout_s, not the call count
     max_retries: int = 1
+    max_mcp_calls: int = 3  # the spec's budget per request
     timeout_s: float = 60.0
     block_on_unsupported_claims: bool = False  # claim-level flags of a small judge are noisy: advisory by default
 
@@ -42,6 +52,7 @@ class Deps:
     analyze: Callable[[bytes], dict] | None = None  # photo -> observations (needed only when a photo is sent)
     clock: Callable[[], float] = field(default=time.monotonic)
     judge: Callable[[AnswerOut, list[Evidence]], JudgeOut] | None = None  # None = structural check only
+    fetch_tickets: Callable[[str, dict], list[dict]] | None = None  # (equipment_id, user_dict) -> tickets
 
 
 def triage(question: str, observations: dict | None) -> dict | None:
@@ -79,7 +90,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def authz(state: AgentState):
         return {"trace": ["authz"], "deadline": deps.clock() + cfg.timeout_s, "llm_calls": 0, "retries": 0,
-                "feedback": None, "triage": None, "draft": None, "no_retry": False, "judge_notes": []}
+                "feedback": None, "triage": None, "draft": None, "no_retry": False, "judge_notes": [],
+                "mcp_calls": 0, "mcp_error": None}
 
     def refuse(state: AgentState):
         return {"trace": ["refuse"], "final": AnswerOut(
@@ -116,12 +128,39 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         query = f"{state['question']} {code}" if code else state["question"]  # the code read on the photo helps search
         return {"trace": ["retrieve"], "evidence": deps.retrieve(query, state["user"]["groups"])}
 
+    def enrich_mcp(state: AgentState):
+        base = {"trace": ["enrich_mcp"]}
+        if not deps.fetch_tickets:
+            return base
+        eq_id = state.get("equipment_id")
+        if not eq_id:
+            obs = state.get("observations") or {}
+            eq_id = obs.get("equipment_id") or obs.get("equipment_model")
+        if not eq_id:
+            m = EQUIPMENT_RE.search(state["question"])
+            eq_id = m.group(0) if m else None
+        eq_id = str(eq_id).strip().upper() if eq_id else None
+        if not eq_id or not EQUIPMENT_RE.fullmatch(eq_id):  # photo/model text is untrusted: known formats only
+            return base
+        used = state.get("mcp_calls", 0)
+        if used >= cfg.max_mcp_calls:
+            return {**base, "mcp_error": "budget d'appels MCP atteint"}
+        update = {**base, "equipment_id": eq_id, "mcp_calls": used + 1}
+        try:
+            tix = deps.fetch_tickets(eq_id, state["user"])
+            return {**update, "tickets": [_clean_ticket(t) for t in tix[:10] if isinstance(t, dict)]}
+        except Exception as e:  # keep answering without ticket context, but say why
+            return {**update, "tickets": [], "mcp_error": f"{type(e).__name__}: {str(e)[:150]}"}
+
     def synthesize(state: AgentState):
         if reason := out_of_budget(state):
             return {"trace": ["synthesize"], "draft": None, "feedback": reason}
         update = {"trace": ["synthesize"], "llm_calls": state["llm_calls"] + 1, "feedback": None}
+        obs = dict(state.get("observations") or {})
+        if state.get("tickets"):
+            obs["open_tickets"] = state["tickets"]
         try:
-            update["draft"] = deps.synthesize(state["question"], state["evidence"], state.get("observations"),
+            update["draft"] = deps.synthesize(state["question"], state["evidence"], obs or None,
                                               state.get("feedback"))
         except (ValidationError, ValueError) as e:  # the model broke the answer schema
             update.update(draft=None, feedback=f"réponse invalide : {e}")
@@ -178,16 +217,23 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         return {"escalate": "escalate", "clarify": "clarify"}.get((state["triage"] or {}).get("kind"), "retrieve")
 
     g = StateGraph(AgentState)
-    for name, fn in [("authz", authz), ("refuse", refuse), ("analyze_image", analyze_image), ("gate", gate),
-                     ("escalate", escalate), ("clarify", clarify), ("retrieve", retrieve),
-                     ("synthesize", synthesize), ("verify", verify), ("retry", retry), ("respond", respond),
-                     ("abstain", abstain)]:
+    nodes = [("authz", authz), ("refuse", refuse), ("analyze_image", analyze_image), ("gate", gate),
+             ("escalate", escalate), ("clarify", clarify), ("retrieve", retrieve),
+             ("synthesize", synthesize), ("verify", verify), ("retry", retry), ("respond", respond),
+             ("abstain", abstain)]
+    if deps.fetch_tickets is not None:
+        nodes.append(("enrich_mcp", enrich_mcp))
+    for name, fn in nodes:
         g.add_node(name, fn)
     g.add_edge(START, "authz")
     g.add_conditional_edges("authz", after_authz)
     g.add_edge("analyze_image", "gate")
     g.add_conditional_edges("gate", after_gate)
-    g.add_conditional_edges("retrieve", lambda s: "synthesize" if s["evidence"] else "abstain")
+    if deps.fetch_tickets is not None:
+        g.add_conditional_edges("retrieve", lambda s: "enrich_mcp" if s["evidence"] else "abstain")
+        g.add_edge("enrich_mcp", "synthesize")
+    else:
+        g.add_conditional_edges("retrieve", lambda s: "synthesize" if s["evidence"] else "abstain")
     g.add_conditional_edges("synthesize", lambda s: failed_or_next(s, "verify"))
     g.add_conditional_edges("verify", lambda s: failed_or_next(s, "respond"))
     g.add_edge("retry", "synthesize")
@@ -197,6 +243,6 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
 
 def run_agent(graph, question: str, user: dict, observations: dict | None = None,
-              image: bytes | None = None) -> AgentState:
+              image: bytes | None = None, equipment_id: str | None = None) -> AgentState:
     return graph.invoke({"question": question, "user": user, "observations": observations, "image": image,
-                         "trace": []})
+                         "equipment_id": equipment_id, "trace": []})

@@ -10,6 +10,7 @@ from MantiClone.generation.citations import check_citations
 from MantiClone.ingest.load import connect
 
 from .graph import run_agent
+from .mcp_client import approve_and_create_ticket, extract_ticket_proposal
 from .runtime import build_agent
 
 
@@ -19,18 +20,30 @@ def main():
     ap.add_argument("question")
     ap.add_argument("--timeout", type=float, default=900, help="seconds; the spec's 60 s assumes a GPU")
     ap.add_argument("--group", default="maintenance")
+    ap.add_argument("--user", default="tech-cli", help="operator identity")
     ap.add_argument("--photo", help="path to a photo of the panel")
+    ap.add_argument("--equipment", help="equipment ID (e.g. SAN-LAB-2000)")
     ap.add_argument("--no-judge", action="store_true", help="skip the semantic citation check (faster)")
+    ap.add_argument("--no-mcp", action="store_true", help="skip MCP ticket context enrichment")
     args = ap.parse_args()
 
     with connect() as conn:
-        graph, prompt, model = build_agent(conn, args.timeout, judge=not args.no_judge)
+        graph, prompt, model = build_agent(conn, args.timeout, judge=not args.no_judge, mcp=not args.no_mcp)
         t0 = time.time()
         image = Path(args.photo).read_bytes() if args.photo else None
-        out = run_agent(graph, args.question, {"id": "cli", "groups": [args.group]}, image=image)
+        out = run_agent(graph, args.question, {"id": args.user, "groups": [args.group]}, image=image,
+                        equipment_id=args.equipment)
         elapsed = time.time() - t0
 
     final = out["final"]
+    if out.get("equipment_id"):
+        print(f"\néquipement identifié: {out['equipment_id']}")
+    if out.get("tickets"):
+        print(f"\ntickets MCP ({len(out['tickets'])}):")
+        for t in out["tickets"]:
+            print(f"  - [{t.get('status', '').upper()}] {t.get('ticket_id')}: {t.get('title')}")
+    if out.get("mcp_error"):
+        print(f"\n⚠ contexte MCP indisponible: {out['mcp_error']}")
     if out.get("observations"):
         print("\nobservations sur la photo (non vérifiées):", out["observations"])
     print(f"\nstatus: {final.status}\n\n{textwrap.fill(final.answer, 100)}")
@@ -50,6 +63,46 @@ def main():
     print("\nevidence:", ", ".join(f"{e.element_id} ({e.why})" for e in out.get("evidence", [])) or "-")
     print(f"path: {' > '.join(out['trace'])} | model calls: {out['llm_calls']} | {elapsed:.0f}s | "
           f"prompt {prompt['version']} | {model}")
+
+    # Human-in-the-loop: the model's proposal is untrusted; only an explicit "oui" mints the approval token.
+    known_eq = out.get("equipment_id")
+    proposal = extract_ticket_proposal(final, args.question, known_eq)
+    if proposal and known_eq and proposal.equipment_id != known_eq:
+        print(f"\nProposition de ticket rejetée : équipement {proposal.equipment_id} ≠ équipement identifié {known_eq}.")
+        proposal = None
+    if proposal and not args.no_mcp:
+        print("\n" + "=" * 60)
+        print("📋 PROPOSITION DE TICKET (validation humaine obligatoire) — contenu exact approuvé :")
+        print(f"  Équipement  : {proposal.equipment_id}")
+        print(f"  Titre       : {proposal.title}")
+        print(f"  Description : {proposal.description}")
+        print("=" * 60)
+        try:
+            reply = input("\nApprouver et créer ce ticket ? [o/N] : ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            reply = ""
+        should_create = reply in ("o", "oui", "y", "yes")
+
+        if should_create:
+            try:
+                ticket_res = approve_and_create_ticket(
+                    equipment_id=proposal.equipment_id,
+                    title=proposal.title,
+                    description=proposal.description,
+                    user_id=args.user,
+                    groups=[args.group],
+                )
+                dup_str = " (déjà existant / idempotent)" if ticket_res.get("duplicate") else ""
+                print(f"\n✅ Ticket créé avec succès via MCP{dup_str} :")
+                print(f"  ID ticket   : {ticket_res.get('ticket_id')}")
+                print(f"  Statut      : {ticket_res.get('status')}")
+                print(f"  Équipement  : {ticket_res.get('equipment_id')}")
+                print(f"  Titre       : {ticket_res.get('title')}")
+                print(f"  Créé par    : {ticket_res.get('created_by')}")
+            except Exception as e:
+                print(f"\n❌ Échec de la création du ticket via MCP : {e}")
+        else:
+            print("\n❌ Création du ticket annulée par l'opérateur (aucune modification).")
 
 
 if __name__ == "__main__":

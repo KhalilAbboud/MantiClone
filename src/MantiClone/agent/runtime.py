@@ -10,9 +10,24 @@ from MantiClone.generation.judge import make_judge_fn
 from MantiClone.generation.synthesize import make_synthesize_fn
 from MantiClone.generation.vision import make_analyze_fn
 from MantiClone.ingest.load import default_embedder
+from MantiClone.mcp_server.auth import mint_auth_token, secret_from_env
 
 from .deps import make_retrieve_fn
 from .graph import AgentConfig, Deps, build_graph
+from .mcp_client import MCPMaintenanceClient
+
+
+def make_fetch_tickets_fn(client: MCPMaintenanceClient | None = None):
+    mcp_client = client or MCPMaintenanceClient()
+
+    def fetch_tickets(equipment_id: str, user: dict) -> list[dict]:
+        if not user.get("id") or not user.get("groups"):  # never default to a privileged group
+            raise PermissionError("utilisateur sans identité ou sans groupe d'accès")
+        secret = secret_from_env()
+        auth_token = mint_auth_token(user["id"], user["groups"], secret)
+        return mcp_client.get_open_tickets_sync(equipment_id, auth_token)
+
+    return fetch_tickets
 
 
 def load_prompt(name: str) -> dict:
@@ -25,11 +40,13 @@ def make_client():
         os.environ.get("VLM_MODEL", "qwen3-vl:4b-instruct")
 
 
-def build_agent(conn, timeout_s: float = 900, judge: bool = True):
+def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True):
     """Returns (graph, prompt, model). The spec's 60 s timeout assumes a GPU; a laptop needs minutes."""
     client, model = make_client()
     prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', 'v2')}")
+    fetch_tickets = make_fetch_tickets_fn() if mcp else None
     deps = Deps(make_retrieve_fn(conn, default_embedder()), make_synthesize_fn(client, model, prompt),
                 make_analyze_fn(client, model, load_prompt("visual_analysis_v1")),
-                judge=make_judge_fn(client, model, load_prompt(f"evidence_check_{os.environ.get('JUDGE_PROMPT', 'v2')}")) if judge else None)
+                judge=make_judge_fn(client, model, load_prompt(f"evidence_check_{os.environ.get('JUDGE_PROMPT', 'v2')}")) if judge else None,
+                fetch_tickets=fetch_tickets)
     return build_graph(deps, AgentConfig(timeout_s=timeout_s)), prompt, model
