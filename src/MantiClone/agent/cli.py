@@ -44,6 +44,8 @@ def main():
             print(f"  - [{t.get('status', '').upper()}] {t.get('ticket_id')}: {t.get('title')}")
     if out.get("mcp_error"):
         print(f"\n⚠ contexte MCP indisponible: {out['mcp_error']}")
+    for note in out.get("guard_notes", []):
+        print(f"\n⚠ {note}")
     if out.get("observations"):
         print("\nobservations sur la photo (non vérifiées):", out["observations"])
     print(f"\nstatus: {final.status}\n\n{textwrap.fill(final.answer, 100)}")

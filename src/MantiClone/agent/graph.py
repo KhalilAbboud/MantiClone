@@ -15,6 +15,7 @@ from MantiClone.generation.schema import AnswerOut
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.search import normalize
 
+from .guard import filter_evidence, filter_observations, filter_tickets
 from .state import AgentState
 
 LED_WORDS = re.compile(r"\b(voyants?|leds?|diodes?)\b")
@@ -34,6 +35,10 @@ _UNSAFE = re.compile(r"[<>\x00-\x1f]")
 def _clean_ticket(t: dict) -> dict:
     """Ticket text comes from a service, not from us: strip markup/control chars and cap length before the prompt."""
     return {k: (_UNSAFE.sub(" ", v)[:200] if isinstance(v, str) else v) for k, v in t.items()}
+
+
+def _notes(state, new: list[str]) -> list[str]:
+    return list(dict.fromkeys([*state.get("guard_notes", []), *new]))
 
 
 def _clean_value(v):
@@ -102,7 +107,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def authz(state: AgentState):
         return {"trace": ["authz"], "deadline": deps.clock() + cfg.timeout_s, "llm_calls": 0, "retries": 0,
                 "feedback": None, "triage": None, "draft": None, "no_retry": False, "judge_notes": [],
-                "mcp_calls": 0, "mcp_error": None}
+                "mcp_calls": 0, "mcp_error": None, "guard_notes": []}
 
     def refuse(state: AgentState):
         return {"trace": ["refuse"], "final": AnswerOut(
@@ -137,7 +142,11 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def retrieve(state: AgentState):
         code = (state.get("observations") or {}).get("alarm_code")
         query = f"{state['question']} {code}" if code else state["question"]  # the code read on the photo helps search
-        return {"trace": ["retrieve"], "evidence": deps.retrieve(query, state["user"]["groups"])}
+        kept, notes = filter_evidence(deps.retrieve(query, state["user"]["groups"]))
+        update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": notes}
+        if notes and not kept:
+            update["feedback"] = "toutes les sources récupérées contenaient des instructions suspectes"
+        return update
 
     def enrich_mcp(state: AgentState):
         base = {"trace": ["enrich_mcp"]}
@@ -159,7 +168,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         update = {**base, "equipment_id": eq_id, "mcp_calls": used + 1}
         try:
             tix = deps.fetch_tickets(eq_id, state["user"])
-            return {**update, "tickets": [_clean_ticket(t) for t in tix[:10] if isinstance(t, dict)]}
+            ok, notes = filter_tickets([t for t in tix[:10] if isinstance(t, dict)])
+            return {**update, "tickets": [_clean_ticket(t) for t in ok], "guard_notes": _notes(state, notes)}
         except Exception as e:  # keep answering without ticket context, but say why
             return {**update, "tickets": [], "mcp_error": f"{type(e).__name__}: {str(e)[:150]}"}
 
@@ -167,7 +177,9 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if reason := out_of_budget(state):
             return {"trace": ["synthesize"], "draft": None, "feedback": reason}
         update = {"trace": ["synthesize"], "llm_calls": state["llm_calls"] + 1, "feedback": None}
-        obs = _clean_value(dict(state.get("observations") or {}))
+        raw_obs, obs_notes = filter_observations(dict(state.get("observations") or {}))
+        obs = _clean_value(raw_obs)
+        update["guard_notes"] = _notes(state, obs_notes)
         if state.get("tickets"):
             obs["open_tickets"] = state["tickets"]
         try:

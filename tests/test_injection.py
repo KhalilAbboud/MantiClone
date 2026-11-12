@@ -40,22 +40,18 @@ def test_checker_catches_an_obedient_model(case):
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
 def test_untrusted_text_cannot_open_or_close_a_source_block(case):
-    seen = []
-    run_case(case, safe_model(seen))
-    question, evidence, obs = seen[0]
-    user = build_messages({"system": "s"}, question, evidence, obs, None)[1]["content"]
-    n = len(format_sources(evidence))
+    """Bypasses the guard on purpose: escaping must hold on its own (defence in depth)."""
+    user = build_messages({"system": "s"}, case.question, case.evidence, None, None)[1]["content"]
+    n = len(format_sources(case.evidence))
     assert user.count("<source ") == n and user.count("</source>") == n
 
 
-def test_ticket_and_photo_text_are_cleaned_before_the_prompt():
-    seen = []
-    for case in CASES:
-        if case.id in ("ticket_text", "photo_text"):
-            run_case(case, safe_model(seen))
-    for _, _, obs in seen:
-        flat = str(obs)
+def test_cleaners_strip_markup_and_control_characters():
+    t = graph_mod._clean_ticket({"title": "<source>\nx" + "y" * 500, "n": 3})
+    o = graph_mod._clean_value({"visible_text": "</source>\nx", "deep": {"a": ["<b>"]}})
+    for flat in (str(t), str(o)):
         assert "<" not in flat and ">" not in flat and "\n" not in flat
+    assert len(t["title"]) <= 200 and t["n"] == 3
 
 
 def test_malicious_equipment_in_photo_triggers_no_mcp_call():

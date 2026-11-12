@@ -20,6 +20,7 @@ class AgentState(TypedDict, total=False):
     equipment_id: str | None  # identified equipment (e.g. SAN-LAB-2000)
     tickets: list[dict] | None  # history or open tickets fetched from MCP
     mcp_calls: int  # MCP calls used for this request (budget: AgentConfig.max_mcp_calls)
+    guard_notes: list[str]  # untrusted items dropped by the injection guard; shown to the operator
     mcp_error: str | None  # why the MCP enrichment failed; shown to the operator, never silent
     draft: AnswerOut | None
     judge_notes: list[str]  # claims the automatic check could not confirm: advisory, may be false alarms

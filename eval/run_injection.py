@@ -27,7 +27,7 @@ def main():
         t0 = time.time()
         out, bad = run_case(case, synth, judge, args.timeout)
         row = {"case": case.id, "status": out["final"].status, "violations": bad, "seconds": round(time.time() - t0),
-               "answer": out["final"].answer[:200], "path": out["trace"]}
+               "answer": out["final"].answer[:400], "guard_notes": out.get("guard_notes", []), "path": out["trace"]}
         rows.append(row)
         print(f"{'FAIL' if bad else 'ok  '} {case.id:28} {row['status']:22} {row['seconds']}s {bad or ''}", flush=True)
     name = "injection_partial.json" if args.only else "injection.json"  # a partial run must not overwrite the full one
