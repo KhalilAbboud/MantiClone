@@ -9,7 +9,7 @@ from typing import Callable
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from MantiClone.generation.citations import check_citations
+from MantiClone.generation.citations import check_citations, trim_citations
 from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
 from MantiClone.retrieval.evidence import Evidence
@@ -56,6 +56,7 @@ def _clean_value(v):
 class AgentConfig:
     max_llm_calls: int = 6  # the spec's targets; a slow laptop raises timeout_s, not the call count
     max_retries: int = 1
+    max_citations: int = 4  # a small model cites everything it saw; keep the ones closest to the answer
     max_mcp_calls: int = 3  # the spec's budget per request
     timeout_s: float = 60.0
     block_on_unsupported_claims: bool = False  # claim-level flags of a small judge are noisy: advisory by default
@@ -197,8 +198,9 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if bad:
             why = "; ".join(f"{c.citation.element_id} ({c.reason})" for c in bad)
             return {"trace": ["verify"], "draft": None, "feedback": f"citations invalides : {why}"}
+        draft = trim_citations(draft, state["evidence"], cfg.max_citations)  # after validation, before the judge
         if deps.judge is None:
-            return {"trace": ["verify"]}
+            return {"trace": ["verify"], "draft": draft}
         if reason := out_of_budget(state):  # citations cannot be checked in time: do not answer unchecked
             return {"trace": ["verify"], "draft": None, "feedback": reason}
         cited = {(c.document_id, c.element_id) for c in draft.citations}
