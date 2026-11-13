@@ -10,10 +10,11 @@ from .search import DEFAULT_GROUPS
 RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"  # small, multilingual (incl. French), Apache-2.0
 
 
-def default_reranker():
+def default_reranker(path: str | None = None):
+    """The original model, or a fine-tuned one saved in a local directory (same loader, so scores are comparable)."""
     from sentence_transformers import CrossEncoder
 
-    model = CrossEncoder(RERANK_MODEL, device="cpu", max_length=512)
+    model = CrossEncoder(path or RERANK_MODEL, device="cpu", max_length=512)
     return lambda query, passages: [float(s) for s in
                                     model.predict([(query, p) for p in passages], batch_size=8, show_progress_bar=False)]
 
