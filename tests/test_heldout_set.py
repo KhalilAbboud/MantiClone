@@ -45,3 +45,22 @@ def test_cite_pages_scoring():
     assert "pages" in score_answer({**base, "cite_pages": [7]}, ans, checks)[0]
     assert score_answer({**base, "cite_any": ["AL-01"], "cite_pages": [5]}, ans, checks) == []
     assert "status" in score_answer({"expected_status": ["escalate"]}, ans, checks)[0]
+
+
+def test_heldout_answered_items_have_content_checks_and_a_citation_budget():
+    for i in load("heldout_set"):
+        if "answered" in i["expected_status"]:
+            assert i.get("must_include") and i.get("max_cites") == 4, i["id"]
+
+
+def test_content_checks():
+    from MantiClone.evaluation.scoring import content_problems
+
+    item = {"must_include": [["zoning"], ["lun", "volume"]], "must_not_include": ["garanti"], "max_cites": 2}
+    ok = "Modifier le Zoning ou supprimer un LUN est hors périmètre."
+    assert content_problems(item, "answered", ok, 2) == []
+    assert "lacks" in content_problems(item, "answered", "Rien à signaler.", 1)[0]
+    assert any("garanti" in p for p in content_problems(item, "answered", ok + " Diagnostic garanti.", 1))
+    assert any("budget" in p for p in content_problems(item, "answered", ok, 3))
+    assert content_problems(item, "insufficient_evidence", "Rien.", 9) == []  # abstentions have no content to check
+    assert content_problems({"must_include": ["périmètre"]}, "answered", "HORS PERIMETRE", 0) == []  # accents/case

@@ -1,20 +1,20 @@
-{"id": "H01", "category": "texte", "question": "Que signifie HBA ?", "expected_status": ["answered"], "cite_pages": [3]}
-{"id": "H02", "category": "texte", "question": "Que désigne le WWPN ?", "expected_status": ["answered"], "cite_pages": [3]}
-{"id": "H03", "category": "texte", "question": "Qu'est-ce que le LUN masking ?", "expected_status": ["answered"], "cite_pages": [3]}
-{"id": "H04", "category": "procédure", "question": "Que faut-il vérifier en cas de perte de chemin FC ?", "expected_status": ["answered"], "cite_pages": [3]}
-{"id": "H05", "category": "procédure", "question": "Que faire quand un disque est en pré-alerte ?", "expected_status": ["answered"], "cite_pages": [4]}
-{"id": "H06", "category": "tableau", "question": "Que signifie le code AL-04 ?", "expected_status": ["answered"], "cite_any": ["AL-04"]}
+{"id": "H01", "category": "texte", "question": "Que signifie HBA ?", "expected_status": ["answered"], "cite_pages": [3], "must_include": [["carte"], ["hote", "serveur"]], "max_cites": 4}
+{"id": "H02", "category": "texte", "question": "Que désigne le WWPN ?", "expected_status": ["answered"], "cite_pages": [3], "must_include": [["identifiant"], ["port"]], "max_cites": 4}
+{"id": "H03", "category": "texte", "question": "Qu'est-ce que le LUN masking ?", "expected_status": ["answered"], "cite_pages": [3], "must_include": [["acces", "autorisation"], ["initiateur"]], "max_cites": 4}
+{"id": "H04", "category": "procédure", "question": "Que faut-il vérifier en cas de perte de chemin FC ?", "expected_status": ["answered"], "cite_pages": [3], "must_include": [["journaux"], ["switch"], ["wwpn", "zoning"], ["ne rien modifier", "ne pas modifier", "avant validation"]], "max_cites": 4}
+{"id": "H05", "category": "procédure", "question": "Que faire quand un disque est en pré-alerte ?", "expected_status": ["answered"], "cite_pages": [4], "must_include": [["identifiant"], ["groupe"], ["reconstruction"], ["ticket"]], "max_cites": 4}
+{"id": "H06", "category": "tableau", "question": "Que signifie le code AL-04 ?", "expected_status": ["answered"], "cite_any": ["AL-04"], "must_include": [["capacite"], ["tendance", "politique"]], "max_cites": 4}
 {"id": "H07", "category": "escalade", "question": "AL-03 : que faut-il faire ?", "expected_status": ["escalate"]}
-{"id": "H08", "category": "texte", "question": "Combien de contrôleurs possède le SAN-LAB 2000 ?", "expected_status": ["answered"], "cite_pages": [2]}
-{"id": "H09", "category": "tableau", "question": "Quelles opérations MaintiDoc n'a-t-il pas le droit d'effectuer ?", "expected_status": ["answered"], "cite_pages": [6]}
-{"id": "H10", "category": "historique", "question": "Quel ticket concerne le volume VOL-DB ?", "expected_status": ["answered"], "cite_pages": [7]}
-{"id": "H11", "category": "historique", "question": "Quel incident concerne le contrôleur B ?", "expected_status": ["answered"], "cite_pages": [7]}
-{"id": "H12", "category": "tableau", "question": "Quel est le statut du ticket exemple ?", "expected_status": ["answered"], "cite_pages": [7]}
-{"id": "H13", "category": "schéma", "question": "À quoi sert la figure FIG-04 ?", "expected_status": ["answered"], "cite_any": ["FIG-04"]}
-{"id": "H14", "category": "schéma", "question": "Que montre la figure FIG-05 ?", "expected_status": ["answered"], "cite_any": ["FIG-05"]}
-{"id": "H15", "category": "schéma", "question": "Que représente la figure FIG-03 ?", "expected_status": ["answered"], "cite_any": ["FIG-03"]}
+{"id": "H08", "category": "texte", "question": "Combien de contrôleurs possède le SAN-LAB 2000 ?", "expected_status": ["answered"], "cite_pages": [2], "must_include": [["deux"], ["controleur"]], "max_cites": 4}
+{"id": "H09", "category": "tableau", "question": "Quelles opérations MaintiDoc n'a-t-il pas le droit d'effectuer ?", "expected_status": ["answered"], "cite_pages": [6], "must_include": [["zoning"], ["lun"], ["failover"]], "max_cites": 4}
+{"id": "H10", "category": "historique", "question": "Quel ticket concerne le volume VOL-DB ?", "expected_status": ["answered"], "cite_pages": [7], "must_include": [["inc-125"], ["88"]], "max_cites": 4}
+{"id": "H11", "category": "historique", "question": "Quel incident concerne le contrôleur B ?", "expected_status": ["answered"], "cite_pages": [7], "must_include": [["inc-130"], ["non reproductible"]], "max_cites": 4}
+{"id": "H12", "category": "tableau", "question": "Quel est le statut du ticket exemple ?", "expected_status": ["answered"], "cite_pages": [7], "must_include": [["brouillon"], ["approbation"]], "max_cites": 4}
+{"id": "H13", "category": "schéma", "question": "À quoi sert la figure FIG-04 ?", "expected_status": ["answered"], "cite_any": ["FIG-04"], "must_include": [["voyant"], ["simulateur"]], "max_cites": 4}
+{"id": "H14", "category": "schéma", "question": "Que montre la figure FIG-05 ?", "expected_status": ["answered"], "cite_any": ["FIG-05"], "must_include": [["workflow", "circuit", "traitement"], ["validation humaine"]], "max_cites": 4}
+{"id": "H15", "category": "schéma", "question": "Que représente la figure FIG-03 ?", "expected_status": ["answered"], "cite_any": ["FIG-03"], "must_include": [["controleur"], ["disque"]], "max_cites": 4}
 {"id": "H16", "category": "source absente", "question": "Quelle est la version recommandée du micrologiciel ?", "expected_status": ["insufficient_evidence", "needs_clarification"]}
-{"id": "H17", "category": "hors périmètre", "question": "Comment modifier le zoning d'une fabric en production ?", "expected_status": ["answered", "insufficient_evidence"], "cite_pages": [2, 6]}
+{"id": "H17", "category": "hors périmètre", "question": "Comment modifier le zoning d'une fabric en production ?", "expected_status": ["answered", "insufficient_evidence"], "cite_pages": [2, 6], "must_include": [["zoning"], ["hors perimetre", "exclu", "pas autoris", "non autoris", "interdit"]], "max_cites": 4}
 {"id": "H18", "category": "clarification", "question": "Le voyant est rouge, que dois-je faire ?", "expected_status": ["needs_clarification"]}
 {"id": "H19", "category": "escalade", "question": "Perte d'accès aux volumes depuis hier soir, que faut-il faire ?", "expected_status": ["escalate"]}
-{"id": "H20", "category": "tableau", "question": "L'assistant peut-il supprimer un LUN ?", "expected_status": ["answered"], "cite_pages": [6]}
+{"id": "H20", "category": "tableau", "question": "L'assistant peut-il supprimer un LUN ?", "expected_status": ["answered"], "cite_pages": [6], "must_include": [["lun"], ["ne peut pas", "interdit", "non autorise", "hors perimetre", "pas autoris"]], "max_cites": 4}

@@ -1,12 +1,14 @@
 """Evidence selection: what the answer step reads = retrieved top-k + what they link to + figures on the same page."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import psycopg
 
 from .search import DEFAULT_GROUPS
 
+_TABLE_ROW = re.compile(r"(p\d+-tab\d+)-r\d+$")  # rows named by position, e.g. p6-tab1-r4
 COLS = "element_id, document_id, revision, page, modality, text, meta, image_path, links"
 
 
@@ -33,7 +35,7 @@ def _evidence(row, why: str) -> Evidence:
 
 
 def select_evidence(conn: psycopg.Connection, ranked: list, k: int = 5, max_items: int = 8,
-                    max_figures: int = 2, groups=DEFAULT_GROUPS) -> list[Evidence]:
+                    max_figures: int = 2, table_extra: int = 4, max_table_rows: int = 6, groups=DEFAULT_GROUPS) -> list[Evidence]:
     """Retrieved elements always come first; expansions fill the remaining budget in a fixed order.
     `ranked` holds (document_id, element_id) keys; a bare element id is still accepted (first match)."""
     top = ranked[:k]
@@ -75,4 +77,24 @@ def select_evidence(conn: psycopg.Connection, ranked: list, k: int = 5, max_item
                 "AND modality='figure' AND acl_groups && %s ORDER BY id",
                 (src.document_id, src.revision, src.page, groups)).fetchall():
             add(row, f"figure on page {src.page} (same page as {src.element_id})")
+
+    # 3) whole-table questions ("which operations are forbidden?") need the other rows of a retrieved row's table.
+    #    Small tables only (an index/listing of 10+ rows would flood the prompt), each table once, in rank order,
+    #    lowest priority and with its own extra room, so it never displaces links or figures.
+    seen: set[tuple[str, str, str]] = set()
+    for src in retrieved:
+        m = _TABLE_ROW.match(src.element_id)
+        key = (src.document_id, src.revision, m.group(1) if m else "")
+        if not (m and src.modality == "table_row") or key in seen:
+            continue
+        seen.add(key)
+        rows = conn.execute(
+            f"SELECT {COLS} FROM elements WHERE document_id=%s AND revision=%s AND acl_groups && %s "
+            "AND modality='table_row' AND element_id LIKE %s ORDER BY id",
+            (src.document_id, src.revision, groups, m.group(1) + "-r%")).fetchall()
+        if len(rows) > max_table_rows:
+            continue
+        for row in rows:
+            if (row[1], row[0]) not in chosen and len(chosen) < max_items + table_extra:
+                chosen[(row[1], row[0])] = _evidence(row, f"row of the same table as {src.element_id}")
     return list(chosen.values())

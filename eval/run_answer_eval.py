@@ -50,7 +50,8 @@ def main():
                 print(f"       ~ {n[:200]}")
     Path("eval/results").mkdir(parents=True, exist_ok=True)
     prefix = "" if args.set == "answer_set" else f"{args.set}_"
-    out_path = Path(f"eval/results/{prefix}answers_{prompt['version']}{'' if args.no_judge else '_judge'}.jsonl")
+    partial = "_partial" if args.only else ""  # a partial run must never overwrite a full one
+    out_path = Path(f"eval/results/{prefix}answers_{prompt['version']}{'' if args.no_judge else '_judge'}{partial}.jsonl")
     out_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
     by_cat: dict[str, list[bool]] = {}
     for r in rows:
