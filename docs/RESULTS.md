@@ -1,4 +1,4 @@
-# MaintiDoc : résultats d'évaluation (état au 13/11/2026)
+# MaintiDoc : résultats d'évaluation (état au 14/11/2026)
 
 Matériel : portable i5-8365U, 8 Go, sans GPU. Modèle de réponse : qwen3-vl:4b-instruct (Ollama). Corpus : un seul manuel fictif (SAN-MAN-001, 61 éléments). Les chiffres ci-dessous sont des mesures observées, pas des garanties.
 
@@ -33,11 +33,11 @@ Lecture : le gain est net sur des questions qui ressemblent à celles d'entraîn
 
 | Jeu | Rôle | Résultat |
 |---|---|---|
-| answer_set (Q + N, 9) | développement | 9/9 (prompt v1 : 4/9) |
-| heldout_set H01–H20 | développement après réglages | 20/20 après correction (17/20 avant : 6-7 citations, tableau non couvert) |
+| answer_set (Q + N, 9) | développement | 9/9 avec les prompts v2 et v3 (prompt v1 : 4/9) |
+| heldout_set H01–H20 | développement : utilisé pour régler le prompt et la sélection des preuves | 17/20 au premier scoring de contenu (H04, H05 : 6 et 7 citations ; H09 : tableau non couvert) ; 19/20 avec le prompt v3 ; 20/20 après le plafond de 4 citations appliqué en code (H04 relancé seul) |
 | heldout2_set H21–H30 | test propre, gelé par hash, lancé une fois | **10/10** (prompt v3, sans juge) |
 
-Les contrôles sont automatiques (statut attendu, citation valide, page ou élément attendu, mots-clés, 4 citations maximum). Ils ne détectent pas toutes les erreurs : H26 présente DISC-02 (une procédure) comme un incident ; H23 ajoute une déclenchement d'AL-03 absent du manuel.
+Les contrôles sont automatiques (statut attendu, citation valide, page ou élément attendu, mots-clés, 4 citations maximum). Ils ne détectent pas toutes les erreurs. Relevées à la main sur le jeu propre : H26 présente DISC-02 (une procédure) comme un incident ; H23 ajoute un déclenchement d'AL-03 absent du manuel (`eval/manual_labels.jsonl`, `eval/error_analysis.py`).
 
 ## 4. Sécurité
 
@@ -49,8 +49,14 @@ Les contrôles sont automatiques (statut attendu, citation valide, page ou élé
 
 Verdicts de citation 14/14, affirmations non soutenues 6/8 (fausses alertes) : les affirmations restent indicatives. Les évaluations de réponses ci-dessus ont été lancées sans juge.
 
-## 6. Performance et limites
+## 6. Performance
 
-- Latence : environ 100 à 430 s par question sur ce portable (un pic à 1400 s quand la machine était chargée). L'objectif de 60 s suppose un GPU ; le délai est réglé à 900 s.
-- Un seul manuel fictif ; résultats non extrapolables à d'autres équipements.
-- 247 tests automatiques passent.
+- Latence : environ 100 à 430 s par question sur ce portable (un pic à 1400 s mesuré une fois, machine chargée). L'objectif de 60 s suppose un GPU ; le délai est réglé à 900 s.
+- 255 tests automatiques passent.
+
+## 7. Décisions et limites connues
+
+- Images : les figures sont indexées par leur description textuelle générée par le modèle de vision (non vérifiée, jamais citée comme extrait du manuel). Une recherche par embeddings d'images (CLIP) n'est pas implémentée et n'a pas été comparée ; la table `image_embeddings` est inutilisée.
+- Un seul document et une seule révision par document : les identifiants d'éléments sont uniques par document (la recherche, les citations et les preuves gèrent le cas de deux documents), mais les scripts d'évaluation et d'adaptation du reranker supposent un seul document.
+- Les jeux de test sont petits (12, 20 et 10 questions) : une question change les pourcentages de 5 à 10 points.
+- Le prompt par défaut est v3 ; les résultats des jeux de développement ne valent pas pour un autre corpus.

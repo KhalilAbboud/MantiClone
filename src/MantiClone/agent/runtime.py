@@ -16,6 +16,8 @@ from .deps import make_retrieve_fn
 from .graph import AgentConfig, Deps, build_graph
 from .mcp_client import MCPMaintenanceClient
 
+ANSWER_PROMPT_DEFAULT = "v3"  # measured: dev set 9/9, clean held-out set 10/10; override with ANSWER_PROMPT
+
 
 def make_fetch_tickets_fn(client: MCPMaintenanceClient | None = None):
     mcp_client = client or MCPMaintenanceClient()
@@ -43,7 +45,7 @@ def make_client():
 def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True):
     """Returns (graph, prompt, model). The spec's 60 s timeout assumes a GPU; a laptop needs minutes."""
     client, model = make_client()
-    prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', 'v2')}")
+    prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', ANSWER_PROMPT_DEFAULT)}")
     fetch_tickets = make_fetch_tickets_fn() if mcp else None
     deps = Deps(make_retrieve_fn(conn, default_embedder()), make_synthesize_fn(client, model, prompt),
                 make_analyze_fn(client, model, load_prompt("visual_analysis_v1")),
