@@ -5,6 +5,7 @@ import argparse
 import os
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import psycopg
 import yaml
@@ -15,6 +16,12 @@ from .load import connect, default_embedder, load_pdf
 
 DEFAULT_PDF = Path("data/raw/Manuel_Maintenance_SAN_Projet_Integrateur.pdf")
 MIGRATIONS_DIR = Path("db/init")
+
+
+def describe_target() -> str:
+    """Host and database name the rebuild will touch (never the password)."""
+    u = urlparse(os.environ.get("DATABASE_URL", ""))
+    return f"{u.hostname or '?'}:{u.port or '?'}/{u.path.lstrip('/') or '?'}"
 
 
 def apply_migrations(conn: psycopg.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
@@ -35,6 +42,28 @@ def drop_index_tables(conn: psycopg.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS elements CASCADE")
     conn.execute("DROP TABLE IF EXISTS documents CASCADE")
     conn.commit()
+
+
+def pick_document(rows: list[tuple], title: str) -> tuple:
+    """rows: (document_id, revision, sha256, title). Matches by title; a lone document is accepted; anything else is
+    ambiguous and must not be guessed."""
+    for row in rows:
+        if row[3] == title:
+            return row[:3]
+    if len(rows) == 1:
+        return rows[0][:3]
+    raise RuntimeError(f"cannot tell which document to verify ({len(rows)} documents, none titled {title!r})")
+
+
+def check_counts(counts: dict[str, int]) -> None:
+    """Explicit raises (an assert disappears under python -O)."""
+    if counts["documents"] < 1:
+        raise RuntimeError("No document found in documents table")
+    if counts["elements"] <= 0:
+        raise RuntimeError("No elements found in elements table")
+    if counts["elements"] != counts["text_embeddings"]:
+        raise RuntimeError(f"Embedding count mismatch: elements={counts['elements']} "
+                           f"text_embeddings={counts['text_embeddings']}")
 
 
 def verify_index(conn: psycopg.Connection, doc_id: str) -> dict[str, int]:
@@ -77,7 +106,7 @@ def rebuild(
 
     with connect() as conn:
         if drop:
-            print("1. Dropping existing index tables...")
+            print(f"1. Dropping existing index tables in {describe_target()}...")
             drop_index_tables(conn)
 
         print("2. Ensuring database schema & migrations...")
@@ -90,11 +119,8 @@ def rebuild(
         conn.commit()
         print(f"   Load status: {status}")
 
-        doc_row = conn.execute("SELECT document_id, revision, sha256 FROM documents WHERE title=%s", (pdf.name,)).fetchone()
-        if not doc_row:
-            # Fallback: pick any document (avoid ORDER BY created_at which may not exist)
-            doc_row = conn.execute("SELECT document_id, revision, sha256 FROM documents LIMIT 1").fetchone()
-        doc_id, revision, sha256 = doc_row
+        doc_id, revision, sha256 = pick_document(
+            conn.execute("SELECT document_id, revision, sha256, title FROM documents").fetchall(), pdf.name)
 
         vlm_counts = {"described": 0, "cached": 0, "skipped": 0}
         if run_vlm:
@@ -115,12 +141,7 @@ def rebuild(
 
         print("5. Verifying index integrity...")
         counts = verify_index(conn, doc_id)
-
-        assert counts["documents"] >= 1, "No document found in documents table"
-        assert counts["elements"] > 0, "No elements found in elements table"
-        assert counts["elements"] == counts["text_embeddings"], (
-            f"Embedding count mismatch: elements={counts['elements']} text_embeddings={counts['text_embeddings']}"
-        )
+        check_counts(counts)
 
         elapsed = time.time() - t0
         print("\n" + "=" * 50)
@@ -134,16 +155,18 @@ def rebuild(
         return {**counts, "doc_id": doc_id, "revision": revision, "sha256": sha256, "status": status, "vlm": vlm_counts}
 
 
-def main():
+def main(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(description="Rebuild and verify vector index for MantiDoc.")
     ap.add_argument("--pdf", default=DEFAULT_PDF, type=Path, help="Path to PDF manual")
     ap.add_argument("--drop", action="store_true", help="Drop index tables before rebuilding")
+    ap.add_argument("--yes", action="store_true", help="Confirm that --drop may delete the index tables")
     ap.add_argument("--no-vlm", action="store_true", help="Skip VLM figure description step")
-    args = ap.parse_args()
-
+    args = ap.parse_args(argv)
+    if args.drop and not args.yes:
+        load_dotenv()
+        ap.error(f"--drop deletes the index tables of {describe_target()}; add --yes to confirm")
     rebuild(pdf_path=args.pdf, drop=args.drop, run_vlm=not args.no_vlm)
 
 
 if __name__ == "__main__":
     main()
-

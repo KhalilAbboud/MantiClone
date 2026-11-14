@@ -1,0 +1,15 @@
+{
+ "rows": 39,
+ "automatic": {
+  "citation_budget": 1
+ },
+ "manual": {
+  "hallucination": 1,
+  "content_error": 1
+ },
+ "flagged": [
+  "heldout_set/H04: citation_budget (automatic)",
+  "heldout2_set/H23: hallucination - adds that saturation can trigger AL-03; the manual says nothing of the kind",
+  "heldout2_set/H26: content_error - presents DISC-02 (a procedure) as an incident"
+ ]
+}
