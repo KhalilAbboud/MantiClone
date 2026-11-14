@@ -9,7 +9,7 @@ from .auth import AuthError, content_hash, verify
 
 READ_GROUPS = {"maintenance"}
 CREATE_GROUPS = {"maintenance"}
-EQUIPMENT_ID = re.compile(r"^[A-Z0-9][A-Z0-9-]{2,39}$")
+EQUIPMENT_ID = re.compile(r"[A-Z0-9][A-Z0-9-]{2,39}")  # used with fullmatch: `$` would accept a trailing newline
 MAX_TITLE, MAX_DESCRIPTION = 120, 2000
 COLS = "ticket_id, equipment_id, asset, title, description, status, opened_on, created_by"
 
@@ -33,7 +33,7 @@ def authorize(auth_token: str, allowed: set[str], secret: bytes, now: float | No
 
 
 def _check_equipment(equipment_id: str) -> None:
-    if not EQUIPMENT_ID.match(equipment_id or ""):
+    if not EQUIPMENT_ID.fullmatch(equipment_id or ""):
         raise ValueError("invalid equipment_id")
 
 
