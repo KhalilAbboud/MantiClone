@@ -19,7 +19,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | PGVector | Tables `documents`, `elements`, `text_embeddings` ; recherche par distance cosinus. |
 | Index textuel / visuel séparés | **Non.** `image_embeddings` existe mais n'est pas utilisée. Les figures sont recherchées par leur description générée par le modèle de vision (`meta['vlm_description']`), jamais citée comme extrait du manuel. Décision de garder cette approche ; une comparaison avec CLIP n'a pas été faite. |
 | Métadonnées et provenance | Document, révision, page, identifiant d'élément, modalité, groupes d'accès. Les identifiants d'éléments sont **uniques par document** (pas préfixés) : recherche, preuves et citations travaillent sur le couple (document, élément). |
-| Persistance et mise à jour | Chargement idempotent (empreinte SHA-256 + révision) ; reconstruction reproductible : `scripts/rebuild_index.py` (`--drop` demande `--yes`). |
+| Persistance et mise à jour | Chargement idempotent (empreinte SHA-256 + révision) ; reconstruction reproductible : `scripts/rebuild_index.py` (`--drop` demande `--yes`). Charger une nouvelle révision d'un document supprime les anciennes (les requêtes adressent `(document_id, element_id)` sans révision). |
 
 ## 2. Recherche
 
@@ -38,8 +38,8 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 |---|---|
 | Framework | LangGraph (`StateGraph`). LangChain n'est pas utilisé : le modèle est appelé par le client Ollama. |
 | Nœuds | authz, analyze_image, gate, retrieve, enrich_mcp, synthesize, verify, retry, respond, refuse, escalate, clarify, abstain. |
-| Boucles et budgets | 6 appels au modèle, 1 reprise, 3 appels MCP, délai (60 s par défaut, 900 s sur ce portable). |
-| Clarification / escalade | Décidées par du code avant toute recherche : photo illisible, voyant sans code d'alarme, AL-03 et perte d'accès aux volumes. |
+| Boucles et budgets | 6 appels au modèle, 1 reprise, 3 appels MCP, délai (60 s par défaut, 900 s sur ce portable ; vérifié entre les nœuds, pas pendant un appel au modèle). |
+| Clarification / escalade | Décidées par du code avant toute recherche : photo illisible, voyant sans code d'alarme, AL-03 (toutes graphies : AL-03, AL03, AL 03) et perte d'accès aux volumes, codes contradictoires entre photo et question. |
 
 ## 4. MCP
 
@@ -47,6 +47,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 |---|---|
 | Outils | `get_equipment_history`, `get_open_tickets`, `create_ticket` (serveur stdio, SDK `mcp` v2). Détails d'idempotence côté base : un nonce d'approbation = un ticket. |
 | Validation humaine | Jeton d'approbation signé, lié à l'utilisateur et au contenu exact ; produit seulement après confirmation de l'opérateur ; le graphe et le runtime ne l'importent pas (testé). Toute modification impose une nouvelle approbation. |
+| Contexte agent | L'agent lit l'historique complet (`get_equipment_history`, tickets fermés compris) ; `get_open_tickets` n'est pas appelé par l'agent. Textes de ticket : caractères de contrôle refusés côté schéma et côté serveur. |
 | Client | Un sous-processus par appel : simple et sûr, pas conçu pour la performance. |
 
 ## 5. Sécurité et gouvernance
@@ -54,7 +55,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | Point | Réalité |
 |---|---|
 | Authentification | `data/users.json`, mots de passe PBKDF2-SHA256 (600 000 itérations, sel), verrouillage de 300 s après 5 échecs ; les groupes viennent du fichier, pas d'une option. Utilisé par la ligne de commande ; **`app.py` ne l'utilise pas encore**. |
-| Contrôle d'accès documentaire | Filtre SQL par groupe avant le classement, et à l'ouverture des éléments. |
+| Contrôle d'accès documentaire | Filtre SQL par groupe avant le classement, et à l'ouverture des éléments. Tous les éléments ont le groupe `maintenance` : le refus est testé avec un utilisateur sans ce groupe, pas avec un second document restreint. Une citation vers une source non montrée au modèle est invalide. |
 | Injection de prompt | Échappement des sources ; nettoyage des tickets et observations ; filtre d'instructions (regex étroites : ne détecte pas les reformulations) ; 8 cas réels testés : 8/8 sans fuite (critère strict). |
 | Journal d'audit | `data/audit.jsonl` : identifiants, statuts, preuves et citations, compteurs, empreinte de la question ; jamais le texte des questions, réponses ou tickets. **Branché sur la ligne de commande seulement.** |
 | Secrets | `MCP_SECRET` d'au moins 16 caractères ; masquage dans le journal ; `.env` et `data/` ignorés par git (testé). |

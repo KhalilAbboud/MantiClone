@@ -23,6 +23,15 @@ class ProposedTicket(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=2000)
 
+    @field_validator("title", "description")
+    @classmethod
+    def _no_control_chars(cls, v: str, info) -> str:
+        """Shown on the approval screen: no escape sequences, no hidden characters (newlines only in the description)."""
+        allowed = "\n\t" if info.field_name == "description" else ""
+        if any((ord(c) < 32 and c not in allowed) or ord(c) == 127 for c in v):
+            raise ValueError("control characters are not allowed in a ticket")
+        return v
+
     @field_validator("equipment_id")
     @classmethod
     def _equipment(cls, v: str) -> str:

@@ -65,8 +65,11 @@ def test_fetch_tickets_requires_identity_and_groups(monkeypatch):
     monkeypatch.setenv("MCP_SECRET", "x" * 32)
 
     class Fake:
-        def get_open_tickets_sync(self, eq, tok):
+        def get_equipment_history_sync(self, eq, tok):
             return []
+
+        def get_open_tickets_sync(self, eq, tok):  # the agent must read the FULL history, closed tickets included
+            raise AssertionError("open tickets only would hide closed history")
 
     fetch = make_fetch_tickets_fn(Fake())
     for user in ({"id": "u", "groups": []}, {"id": "u"}, {"groups": ["maintenance"]}):

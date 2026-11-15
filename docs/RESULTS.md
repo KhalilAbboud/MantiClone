@@ -52,11 +52,14 @@ Verdicts de citation 14/14, affirmations non soutenues 6/8 (fausses alertes) : l
 ## 6. Performance
 
 - Latence : environ 100 à 430 s par question sur ce portable (un pic à 1400 s mesuré une fois, machine chargée). L'objectif de 60 s suppose un GPU ; le délai est réglé à 900 s.
-- 255 tests automatiques passent.
+- Tests automatiques : `uv run pytest -q` (le nombre change ; la ligne de commande et l'approbation de ticket sont testées dans `tests/test_cli.py`).
+- Le délai (900 s) est vérifié entre les étapes du graphe, pas pendant un appel au modèle : un appel lent peut le dépasser.
 
 ## 7. Décisions et limites connues
 
 - Images : les figures sont indexées par leur description textuelle générée par le modèle de vision (non vérifiée, jamais citée comme extrait du manuel). Une recherche par embeddings d'images (CLIP) n'est pas implémentée et n'a pas été comparée ; la table `image_embeddings` est inutilisée.
-- Un seul document et une seule révision par document : les identifiants d'éléments sont uniques par document (la recherche, les citations et les preuves gèrent le cas de deux documents), mais les scripts d'évaluation et d'adaptation du reranker supposent un seul document.
+- Une seule révision par document (charger une nouvelle révision supprime les anciennes) et un seul document dans les jeux d'évaluation : les identifiants d'éléments sont uniques par document (la recherche, les citations et les preuves gèrent le cas de deux documents), mais les scripts d'évaluation et d'adaptation du reranker supposent un seul document.
 - Les jeux de test sont petits (12, 20 et 10 questions) : une question change les pourcentages de 5 à 10 points.
+- Contexte du modèle : 4096 tokens. Un dépassement est détecté après l'appel (`prompt_eval_count`, borne basse si un préfixe est en cache) et la réponse est refusée ; la fréquence de ce cas n'a pas été mesurée sur les jeux de test.
+- Un seul groupe d'accès (`maintenance`) dans les données : le refus est testé avec un utilisateur sans ce groupe, pas avec un second document restreint.
 - Le prompt par défaut est v3 ; les résultats des jeux de développement ne valent pas pour un autre corpus.

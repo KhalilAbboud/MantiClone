@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from MantiClone.generation.citations import check_citations, trim_citations
 from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
+from MantiClone.generation.synthesize import PromptTooLong, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.search import normalize
 
@@ -19,7 +20,7 @@ from .guard import filter_evidence, filter_observations, filter_tickets
 from .state import AgentState
 
 LED_WORDS = re.compile(r"\b(voyants?|leds?|diodes?)\b")
-ALARM_CODE = re.compile(r"\bal-\d{2}\b")
+ALARM_CODE = re.compile(r"\bal[\s_-]?(\d{2})\b")  # "AL-03", "AL03", "AL 03", "al_03"
 EQUIPMENT_RE = re.compile(r"\b(SAN-[A-Z0-9-]+|SW-[A-Z0-9-]+|BAIE-[A-Z0-9-]+)\b", re.IGNORECASE)
 # Hard stops from the manual: AL-03 (ALARM-TAB-01) and the "Arret et escalade" section (volume access lost,
 # data integrity at risk). The assistant stops and hands over; it never tries to diagnose these.
@@ -72,24 +73,37 @@ class Deps:
     fetch_tickets: Callable[[str, dict], list[dict]] | None = None  # (equipment_id, user_dict) -> tickets
 
 
+def alarm_codes(text) -> set[str]:
+    """Every alarm code written in a text, in canonical form ("al-03")."""
+    return {f"al-{n}" for n in ALARM_CODE.findall(normalize(str(text or "")))}
+
+
 def triage(question: str, observations: dict | None) -> dict | None:
     """Decide before any retrieval: escalate, ask for more, or go on. Safety first, then missing information."""
     obs = observations or {}
-    code = (obs.get("alarm_code") or "").lower() or (ALARM_CODE.search(normalize(question)) or [None])[0]
     q = normalize(question)
-    if code in ESCALATE_CODES or ESCALATE_PHRASES.search(q):
+    q_codes, o_codes = alarm_codes(question), alarm_codes(obs.get("alarm_code"))
+    codes = q_codes | o_codes  # the photo must never hide a code typed in the question, nor the reverse
+    if codes & ESCALATE_CODES or ESCALATE_PHRASES.search(q):
         return {"kind": "escalate",
                 "message": "Arrêt du diagnostic automatisé : une alarme de volume indisponible, une perte d'accès aux "
                            "volumes ou un risque pour l'intégrité des données doit être escaladé vers un technicien "
                            "habilité ou le responsable SAN. Aucune action n'est lancée depuis l'assistant. "
                            "Voir la section « Arrêt et escalade » et l'alarme AL-03 du manuel.",
                 "uncertainty": "Situation hors du périmètre documentaire de l'assistant."}
+    if q_codes and o_codes and not q_codes & o_codes:  # manual: "alertes contradictoires" -> stop and escalate
+        return {"kind": "escalate",
+                "message": f"Arrêt du diagnostic automatisé : alertes contradictoires (photo : "
+                           f"{', '.join(sorted(c.upper() for c in o_codes))} ; question : "
+                           f"{', '.join(sorted(c.upper() for c in q_codes))}). Vérifiez le panneau avec un technicien "
+                           "habilité. Voir la section « Arrêt et escalade » du manuel.",
+                "uncertainty": "Le code lu sur la photo ne correspond pas au code indiqué dans la question."}
     if obs and obs.get("readable") is False:
         return {"kind": "clarify",
                 "question": "La photo n'est pas exploitable (floue, trop sombre ou mal cadrée). Pouvez-vous en envoyer "
                             "une plus nette du panneau, avec le code d'alarme visible ?",
                 "uncertainty": "La photo n'a pas pu être lue de façon fiable."}
-    if LED_WORDS.search(q) and not code:
+    if LED_WORDS.search(q) and not codes:
         return {"kind": "clarify",
                 "question": "Pouvez-vous indiquer le code d'alarme affiché (par exemple AL-01), le modèle de "
                             "l'équipement et le contexte du panneau (photo large de la face avant) ?",
@@ -172,7 +186,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             ok, notes = filter_tickets([t for t in tix[:10] if isinstance(t, dict)])
             return {**update, "tickets": [_clean_ticket(t) for t in ok], "guard_notes": _notes(state, notes)}
         except Exception as e:  # keep answering without ticket context, but say why
-            return {**update, "tickets": [], "mcp_error": f"{type(e).__name__}: {str(e)[:150]}"}
+            return {**update, "tickets": [], "mcp_error": type(e).__name__ + (f": {str(e)[:150]}" if isinstance(e, PermissionError) else "")}
 
     def synthesize(state: AgentState):
         if reason := out_of_budget(state):
@@ -186,6 +200,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         try:
             update["draft"] = deps.synthesize(state["question"], state["evidence"], obs or None,
                                               state.get("feedback"))
+        except PromptTooLong as e:  # the same prompt would fail again: do not burn a retry on it
+            update.update(draft=None, no_retry=True, feedback=f"contexte saturé : {e}")
         except (ValidationError, ValueError) as e:  # the model broke the answer schema
             update.update(draft=None, feedback=f"réponse invalide : {e}")
         return update
@@ -194,7 +210,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         draft = state["draft"]
         if draft.status != "answered":  # a clarification or an abstention has nothing to cite
             return {"trace": ["verify"]}
-        bad = [c for c in check_citations(draft, state["evidence"]) if not c.ok]
+        bad = [c for c in check_citations(draft, shown_evidence(state["evidence"])) if not c.ok]
         if bad:
             why = "; ".join(f"{c.citation.element_id} ({c.reason})" for c in bad)
             return {"trace": ["verify"], "draft": None, "feedback": f"citations invalides : {why}"}

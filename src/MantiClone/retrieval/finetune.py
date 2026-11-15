@@ -34,7 +34,7 @@ def val_mrr(model, tokenizer, groups, max_length: int, batch_groups: int = 8) ->
     with torch.no_grad():
         for i in range(0, len(groups), batch_groups):
             logits = group_logits(model, tokenizer, groups[i:i + batch_groups], max_length)
-            ranks = (logits[:, 1:] > logits[:, :1]).sum(dim=1) + 1
+            ranks = (logits[:, 1:] >= logits[:, :1]).sum(dim=1) + 1  # a tie is not a win
             total += float((1.0 / ranks).sum())
     return total / max(len(groups), 1)
 
@@ -63,7 +63,7 @@ def train_reranker(model, tokenizer, train_groups, val_groups, *, epochs=3, lr=2
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step(), sched.step(), opt.zero_grad()
-            losses.append(float(loss))
+            losses.append(loss.item())
         mrr = val_mrr(model, tokenizer, val_groups, max_length)
         history.append({"epoch": epoch, "train_loss": sum(losses) / len(losses), "val_mrr": mrr})
         log(f"epoch {epoch}  train_loss={history[-1]['train_loss']:.4f}  val_mrr={mrr:.3f}  {time.time() - t0:.0f}s")

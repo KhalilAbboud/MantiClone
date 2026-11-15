@@ -11,7 +11,7 @@ import psycopg
 import yaml
 from dotenv import load_dotenv
 
-from .describe import PROMPT_FILE, ollama_describer, run as run_describe
+from .describe import DEFAULT_VLM_MODEL, PROMPT_FILE, ollama_describer, run as run_describe
 from .load import connect, default_embedder, load_pdf
 
 DEFAULT_PDF = Path("data/raw/Manuel_Maintenance_SAN_Projet_Integrateur.pdf")
@@ -128,7 +128,7 @@ def rebuild(
             if describer is None:
                 from ollama import Client
                 prompt = yaml.safe_load(PROMPT_FILE.read_text(encoding="utf-8"))
-                model = os.environ.get("VLM_MODEL", "qwen3-vl:4b-instruct")
+                model = os.environ.get("VLM_MODEL", DEFAULT_VLM_MODEL)
                 client = Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1200)
                 describe_fn = ollama_describer(client, model, prompt["text"])
                 vlm_counts = run_describe(conn, describe_fn, embed=embed, model=model,

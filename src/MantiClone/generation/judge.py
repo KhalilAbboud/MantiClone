@@ -11,6 +11,7 @@ from .schema import AnswerOut
 from .synthesize import format_sources
 
 
+NUM_CTX = 4096
 JUDGE_SOURCE_CHARS = 5000  # sources + system prompt + verdicts must fit num_ctx (4096)
 
 
@@ -70,7 +71,10 @@ def make_judge_fn(client, model: str, prompt: dict):
         # one verdict costs ~50-70 tokens: the output limit must grow with the number of citations
         budget = min(1000, 120 + 70 * len(draft.citations))
         res = client.chat(model=model, messages=build_messages(prompt, draft, cited), format=schema,
-                          options={"temperature": 0, "num_ctx": 4096, "num_predict": budget})
+                          options={"temperature": 0, "num_ctx": NUM_CTX, "num_predict": budget})
+        used = getattr(res, "prompt_eval_count", None)  # a cached prefix may be left out: lower bound
+        if isinstance(used, int) and used + budget > NUM_CTX:
+            raise JudgeFailed(f"contexte du juge saturé : {used} tokens + {budget} de sortie > {NUM_CTX}")
         content = res.message.content or ""
         try:
             return JudgeOut.model_validate_json(content)

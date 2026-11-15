@@ -32,6 +32,12 @@ def authorize(auth_token: str, allowed: set[str], secret: bytes, now: float | No
     return caller
 
 
+def _check_text(title: str, description: str) -> None:
+    bad = lambda s, ok: any((ord(c) < 32 and c not in ok) or ord(c) == 127 for c in s)
+    if bad(title or "", "") or bad(description or "", "\n\t"):
+        raise ValueError("control characters are not allowed in a ticket")
+
+
 def _check_equipment(equipment_id: str) -> None:
     if not EQUIPMENT_ID.fullmatch(equipment_id or ""):
         raise ValueError("invalid equipment_id")
@@ -61,6 +67,7 @@ def create_ticket(conn: psycopg.Connection, secret: bytes, auth_token: str, equi
     _check_equipment(equipment_id)
     if not (1 <= len((title or "").strip()) <= MAX_TITLE) or not (1 <= len((description or "").strip()) <= MAX_DESCRIPTION):
         raise ValueError(f"title must be 1-{MAX_TITLE} characters and description 1-{MAX_DESCRIPTION}")
+    _check_text(title, description)
     approval = verify(approval_token, "approval", secret, now)
     if approval["user"] != caller["user"]:
         raise AuthError("this approval was granted to another user")

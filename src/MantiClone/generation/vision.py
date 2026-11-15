@@ -34,7 +34,8 @@ def clean_observations(obs: PhotoObservations) -> dict:
     d = obs.model_dump()
     code = (obs.alarm_code or "").strip().upper()
     transcribed = " ".join(obs.visible_text).upper()
-    d["alarm_code"] = code if ALARM.fullmatch(code) and code in transcribed else None
+    seen = re.search(rf"(?<![A-Z0-9-]){re.escape(code)}(?![A-Z0-9])", transcribed) if code else None  # not inside AL-013
+    d["alarm_code"] = code if ALARM.fullmatch(code) and seen else None
     return d
 
 

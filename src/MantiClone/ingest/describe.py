@@ -18,6 +18,7 @@ from psycopg.types.json import Jsonb
 from .extract import Element
 from .load import connect, default_embedder, embedding_input
 
+DEFAULT_VLM_MODEL = "qwen3-vl:4b-instruct"  # plain qwen3-vl:4b is a thinking model: empty output under a token cap
 PROMPT_FILE = Path("prompts/figure_description_v1.yaml")
 CACHE_DIR = Path("data/processed/descriptions")
 
@@ -86,7 +87,7 @@ if __name__ == "__main__":
 
     load_dotenv()
     prompt = yaml.safe_load(PROMPT_FILE.read_text(encoding="utf-8"))
-    model = os.environ.get("VLM_MODEL", "qwen3-vl:4b")
+    model = os.environ.get("VLM_MODEL", DEFAULT_VLM_MODEL)
     client = Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1200)
     describe_fn = ollama_describer(client, model, prompt["text"])
 

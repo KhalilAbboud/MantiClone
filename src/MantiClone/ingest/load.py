@@ -50,6 +50,9 @@ def load_pdf(conn: psycopg.Connection, pdf: str | Path, embed=None, fig_dir="dat
         return "unchanged"
     if row:  # same revision, different content: replace (cascade removes elements + vectors)
         conn.execute("DELETE FROM documents WHERE document_id=%s AND revision=%s", (document_id, revision))
+    # Queries address elements by (document_id, element_id): an older revision left in place would double every hit.
+    older = conn.execute("DELETE FROM documents WHERE document_id=%s AND revision<>%s RETURNING revision",
+                         (document_id, revision)).fetchall()
 
     vectors = (embed or default_embedder())([embedding_input(e) for e in elements])
 
@@ -63,7 +66,7 @@ def load_pdf(conn: psycopg.Connection, pdf: str | Path, embed=None, fig_dir="dat
              Path(e.image_path).as_posix() if e.image_path else None, ACL_GROUPS, e.links,
              Jsonb({**e.meta, "embed_model": EMBED_MODEL}))).fetchone()[0]
         conn.execute("INSERT INTO text_embeddings (element_pk, embedding) VALUES (%s,%s)", (pk, vec))
-    return "replaced" if row else "loaded"
+    return "replaced" if (row or older) else "loaded"
 
 
 def connect() -> psycopg.Connection:
