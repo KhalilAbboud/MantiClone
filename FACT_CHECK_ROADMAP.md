@@ -10,7 +10,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | 4. MCP + validation humaine | Fait |
 | 5. Sécurité et gouvernance | Fait |
 | 6. Évaluation et fine-tuning ciblé | Fait (résultat de l'adaptation : pas d'amélioration sur questions réelles) |
-| 7. Déploiement et produit final | Non commencé (Docker Compose partiel : base seule) |
+| 7. Déploiement et produit final | **Partiel** : page Streamlit refaite (connexion, audit, citations avec ACL, approbation de ticket) ; Docker Compose, MLflow, fiche de limites, démo et rapport restent à faire |
 
 ## 1. Stockage vectoriel
 
@@ -54,10 +54,10 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 
 | Point | Réalité |
 |---|---|
-| Authentification | `data/users.json`, mots de passe PBKDF2-SHA256 (600 000 itérations, sel), verrouillage de 300 s après 5 échecs ; les groupes viennent du fichier, pas d'une option. Utilisé par la ligne de commande ; **`app.py` ne l'utilise pas encore**. |
+| Authentification | `data/users.json`, mots de passe PBKDF2-SHA256 (600 000 itérations, sel), verrouillage de 300 s après 5 échecs ; les groupes viennent du fichier, pas d'une option. Utilisé par la ligne de commande et par `app.py`. |
 | Contrôle d'accès documentaire | Filtre SQL par groupe avant le classement, et à l'ouverture des éléments. Tous les éléments ont le groupe `maintenance` : le refus est testé avec un utilisateur sans ce groupe, pas avec un second document restreint. Une citation vers une source non montrée au modèle est invalide. |
 | Injection de prompt | Échappement des sources ; nettoyage des tickets et observations ; filtre d'instructions (regex étroites : ne détecte pas les reformulations) ; 8 cas réels testés : 8/8 sans fuite (critère strict). |
-| Journal d'audit | `data/audit.jsonl` : identifiants, statuts, preuves et citations, compteurs, empreinte de la question ; jamais le texte des questions, réponses ou tickets. **Branché sur la ligne de commande seulement.** |
+| Journal d'audit | `data/audit.jsonl` : identifiants, statuts, preuves et citations, compteurs, empreinte de la question ; jamais le texte des questions, réponses ou tickets. Branché sur la ligne de commande et sur `app.py`. |
 | Secrets | `MCP_SECRET` d'au moins 16 caractères ; masquage dans le journal ; `.env` et `data/` ignorés par git (testé). |
 
 ## 6. Évaluation et adaptation

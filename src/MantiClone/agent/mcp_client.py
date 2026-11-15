@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -160,19 +159,15 @@ def extract_ticket_proposal(
 ) -> Any | None:
     """The model's proposed ticket, or a draft when the technician asked for one and the equipment is KNOWN.
     Always a draft: nothing is created until a person approves the exact content."""
-    from MantiClone.generation.schema import ProposedTicket
-
     if getattr(final_answer, "proposed_ticket", None):
         return final_answer.proposed_ticket
     if not equipment_id or getattr(final_answer, "status", None) != "answered":
         return None  # no default equipment, no ticket from a refusal/clarification
     if not any(k in question.lower() for k in ("ticket", "créer un ticket", "creer un ticket")):
         return None
-    text = getattr(final_answer, "answer", "").strip()
-    m = re.search(r"titre\s+['\"]([^'\"]+)['\"]", text, re.IGNORECASE)
-    title = m.group(1) if m else f"Alerte maintenance sur {equipment_id}"
+    from .ticket_draft import build_ticket_draft  # built from facts, not from the model's sentences
+
     try:
-        return ProposedTicket(equipment_id=equipment_id, title=title[:120],
-                              description=(text or "Intervention requise.")[:2000])
+        return build_ticket_draft(equipment_id, question=question, citations=getattr(final_answer, "citations", []))
     except ValidationError:
         return None
