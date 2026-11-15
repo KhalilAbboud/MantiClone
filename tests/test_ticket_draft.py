@@ -12,7 +12,7 @@ def test_draft_is_built_from_facts_only():
                            ticket_ids=["INC-104", "INC-117"])
     assert d.equipment_id == "SAN-LAB-2000" and d.title == "Alerte AL-01 sur SAN-LAB-2000"
     assert d.description == ("Alerte AL-01 signalée sur SAN-LAB-2000.\nPreuves documentaires (SAN-MAN-001) : AL-01, FIG-02.\n"
-                             "Interventions liées : INC-104, INC-117.\nStatut : brouillon, approbation humaine requise.")
+                             "Historique de l'équipement consulté : INC-104, INC-117.\nStatut : brouillon, approbation humaine requise.")
 
 
 @pytest.mark.parametrize("q,alarm,title", [("alarme AL03", None, "Alerte AL-03 sur SAN-LAB-2000"), ("voyant orange", "AL-02", "Alerte AL-02 sur SAN-LAB-2000"),

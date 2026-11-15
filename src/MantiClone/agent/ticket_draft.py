@@ -32,6 +32,6 @@ def build_ticket_draft(equipment_id: str, *, question: str = "", alarm_code: str
     if elements:
         lines.append(f"Preuves documentaires ({', '.join(docs)}) : {', '.join(elements)}.")
     if related:
-        lines.append(f"Interventions liées : {', '.join(related)}.")
+        lines.append(f"Historique de l'équipement consulté : {', '.join(related)}.")
     lines.append("Statut : brouillon, approbation humaine requise.")
     return ProposedTicket(equipment_id=equipment_id, title=title, description="\n".join(lines))

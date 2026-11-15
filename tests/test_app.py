@@ -121,7 +121,7 @@ def test_ticket_is_created_only_by_the_approve_click_with_the_content_shown(env)
     at = btn(at, "Préparer un ticket").click().run()
     assert env.created == []
     shown = next(t.value for t in at.text if t.value.startswith("Équipement :"))
-    assert "Titre : Alerte AL-01 sur SAN-LAB-2000" in shown and "Interventions liées : INC-104" in shown
+    assert "Titre : Alerte AL-01 sur SAN-LAB-2000" in shown and "Historique de l'équipement consulté : INC-104" in shown
     at = btn(at, "Approuver et créer").click().run()
     assert len(env.created) == 1 and env.created[0]["user_id"] == "tech1" and env.created[0]["groups"] == ["maintenance"]
     assert env.created[0]["title"] in shown and env.created[0]["description"].splitlines()[0] in shown
