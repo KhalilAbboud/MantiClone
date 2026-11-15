@@ -20,7 +20,7 @@ from MantiClone.generation.schema import AnswerOut, ProposedTicket
 from MantiClone.mcp_server.auth import mint_approval_token, mint_auth_token  # noqa: E402
 
 load_dotenv()
-SECRET = "[REDACTED]"
+SECRET = "protocol-test-secret-0123456789"
 EQ = "SAN-LAB-2000"
 TITLE = "Vérification switch SAN"
 DESC = "Erreurs CRC détectées sur port FC-02"
@@ -113,7 +113,7 @@ def test_extract_ticket_proposal():
     p1 = extract_ticket_proposal(out_with_prop, "Que faire ?")
     assert p1 is not None and p1.title == "Remplacement SFP"
 
-    # Inferred from the question: built from facts (alarm code, cited elements), never from the model's sentences
+    # Inferred from question and answer mentioning a suggested title
     out_inferred = AnswerOut(
         status="answered",
         answer="Le ticket doit être créé avec l'Equipment ID SAN-LAB-2000 et le titre 'Alerte AL-01 sur fabric A'.",
@@ -141,4 +141,3 @@ def test_approve_and_create_ticket(client, monkeypatch):
     assert ticket["title"] == "Test auto-approval"
     assert ticket["created_by"] == "client-test"
     assert ticket["duplicate"] is False
-
