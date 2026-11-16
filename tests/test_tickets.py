@@ -1,5 +1,4 @@
 """Ticket-service rules, tested directly (no MCP): authorization, approval binding, idempotency."""
-import os
 
 import pytest
 
@@ -25,14 +24,8 @@ def approval(user="tech1", eq=EQ, title=TITLE, desc=DESC, **kw):
 
 
 @pytest.fixture
-def conn():
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL not set")
-    try:
-        c = psycopg.connect(os.environ["DATABASE_URL"])
-        c.execute("SELECT 1 FROM maint_tickets LIMIT 1")
-    except psycopg.OperationalError:
-        pytest.skip("database not reachable")
+def conn(ticket_db_url):
+    c = psycopg.connect(ticket_db_url)  # the dedicated test database: never the dev one
     yield c  # nothing a test writes is ever committed
     c.rollback()
     c.close()

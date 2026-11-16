@@ -1,0 +1,27 @@
+"""Shared fixtures. Anything that WRITES tickets runs on the dedicated *_test database, never on DATABASE_URL."""
+import os
+from urllib.parse import urlparse
+
+import pytest
+
+
+@pytest.fixture(scope="session")
+def ticket_db_url():
+    """URL of the dedicated test database, with the migrations (and the seeded INC-104..130) applied. Skips without one."""
+    psycopg = pytest.importorskip("psycopg")
+    from dotenv import load_dotenv
+
+    from MantiClone.ingest.rebuild import apply_migrations
+
+    load_dotenv()
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("needs TEST_DATABASE_URL (uv run python scripts/create_test_db.py prints how to set it)")
+    assert urlparse(url).path.lstrip("/").endswith("_test"), "TEST_DATABASE_URL must name a *_test database"
+    assert url != os.environ.get("DATABASE_URL"), "the test database must not be the dev database"
+    try:
+        with psycopg.connect(url) as conn:
+            apply_migrations(conn)
+    except psycopg.OperationalError:
+        pytest.skip("test database not reachable")
+    return url

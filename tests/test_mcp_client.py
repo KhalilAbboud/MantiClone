@@ -27,18 +27,10 @@ DESC = "Erreurs CRC détectées sur port FC-02"
 
 
 @pytest.fixture
-def client():
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL not set")
-    try:
-        with psycopg.connect(os.environ["DATABASE_URL"]) as c:
-            c.execute("SELECT 1 FROM maint_tickets LIMIT 1")
-    except psycopg.OperationalError:
-        pytest.skip("database not reachable")
-
+def client(ticket_db_url):
     env = {
         **get_default_environment(),
-        "DATABASE_URL": os.environ["DATABASE_URL"],
+        "DATABASE_URL": ticket_db_url,
         "MCP_SECRET": SECRET,
         "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
     }
@@ -47,7 +39,7 @@ def client():
     yield c
 
     # Cleanup any ticket created during test
-    with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+    with psycopg.connect(ticket_db_url) as conn:
         conn.execute("DELETE FROM maint_tickets WHERE created_by='client-test'")
 
 

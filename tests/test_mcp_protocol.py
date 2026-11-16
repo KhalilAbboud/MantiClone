@@ -19,19 +19,12 @@ EQ, TITLE, DESC = "SAN-LAB-2000", "Test via MCP", "Ticket créé par le test de 
 
 
 @pytest.fixture
-def server():
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL not set")
-    try:
-        with psycopg.connect(os.environ["DATABASE_URL"]) as c:
-            c.execute("SELECT 1 FROM maint_tickets LIMIT 1")
-    except psycopg.OperationalError:
-        pytest.skip("database not reachable")
-    env = {**get_default_environment(), "DATABASE_URL": os.environ["DATABASE_URL"], "MCP_SECRET": SECRET,
+def server(ticket_db_url):
+    env = {**get_default_environment(), "DATABASE_URL": ticket_db_url, "MCP_SECRET": SECRET,
            "PYTHONPATH": os.environ.get("PYTHONPATH", "")}  # the SDK's safe default env also works on Windows
     params = StdioServerParameters(command=sys.executable, args=["-m", "MantiClone.mcp_server.server"], env=env)
     yield params
-    with psycopg.connect(os.environ["DATABASE_URL"]) as c:  # the server commits for real: clean up what the test made
+    with psycopg.connect(ticket_db_url) as c:  # the server commits for real: clean up what the test made
         c.execute("DELETE FROM maint_tickets WHERE created_by='protocol-test'")
 
 
