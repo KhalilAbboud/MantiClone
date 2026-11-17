@@ -14,6 +14,7 @@ from MantiClone.ingest.load import connect
 
 from .audit import AuditLog, ticket_fields
 from .graph import run_agent
+from .timing import collect, describe
 from .login import LoginError, UserStore
 from .mcp_client import approve_and_create_ticket, extract_ticket_proposal, proposal_is_safe
 from .runtime import build_agent
@@ -46,8 +47,9 @@ def main():
         graph, prompt, model = build_agent(conn, args.timeout, judge=not args.no_judge, mcp=not args.no_mcp)
         t0 = time.time()
         image = Path(args.photo).read_bytes() if args.photo else None
-        out = run_agent(graph, args.question, user, image=image,
-                        equipment_id=args.equipment)
+        with collect() as calls:
+            out = run_agent(graph, args.question, user, image=image,
+                            equipment_id=args.equipment)
         elapsed = time.time() - t0
 
     final = out["final"]
@@ -82,6 +84,8 @@ def main():
     print("\nevidence:", ", ".join(f"{e.element_id} ({e.why})" for e in out.get("evidence", [])) or "-")
     print(f"path: {' > '.join(out['trace'])} | model calls: {out['llm_calls']} | {elapsed:.0f}s | "
           f"prompt {prompt['version']} | {model}")
+    for line in describe(calls):
+        print(line)
 
     # Human-in-the-loop: the model's proposal is untrusted; only an explicit "oui" mints the approval token.
     known_eq = out.get("equipment_id")

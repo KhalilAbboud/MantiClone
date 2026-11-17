@@ -15,6 +15,7 @@ from MantiClone.mcp_server.auth import mint_auth_token, secret_from_env
 from MantiClone.ingest.describe import DEFAULT_VLM_MODEL
 
 from .deps import make_retrieve_fn
+from .timing import TimedClient
 from .graph import AgentConfig, Deps, build_graph
 from .mcp_client import MCPMaintenanceClient
 
@@ -40,7 +41,7 @@ def load_prompt(name: str) -> dict:
 
 def make_client():
     load_dotenv()
-    return Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1800), \
+    return TimedClient(Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1800)), \
         os.environ.get("VLM_MODEL", DEFAULT_VLM_MODEL)
 
 

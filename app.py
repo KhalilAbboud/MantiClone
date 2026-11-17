@@ -10,6 +10,7 @@ from MantiClone.agent.app_support import (DEMO_PHOTOS, Job, approve_ticket, cont
                                           fetch_element, run_request)
 from MantiClone.agent.audit import AuditLog
 from MantiClone.agent.login import LoginError, UserStore
+from MantiClone.agent.timing import totals
 from MantiClone.ingest.load import connect
 
 load_dotenv()
@@ -102,7 +103,8 @@ if res:
                     if el["image_path"] and Path(el["image_path"]).exists():
                         st.image(el["image_path"])
     st.caption(f"{' > '.join(out.get('trace', []))} · {out.get('llm_calls', 0)} appel(s) modèle · "
-               f"{res['elapsed']:.0f} s · prompt {res['prompt']} · {res['model']}")
+               f"{res['elapsed']:.0f} s · prompt {res['prompt']} · {res['model']}"
+               + (f"\n\n{totals(res['calls'])}" if res.get("calls") else ""))
 
     draft = draft_for(res)
     if ss.get("ticket"):

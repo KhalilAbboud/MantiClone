@@ -167,3 +167,15 @@ def test_logout_forgets_the_user_and_the_result(env):
     at = ask(login())
     at = btn(at, "Déconnexion").click().run()
     assert not at.text_area and "user" not in at.session_state
+
+
+def test_the_caption_shows_the_prompt_and_generation_split(env):
+    def with_calls(*a, **k):
+        r = make_result()
+        r["calls"] = [{"images": False, "prompt_tokens": 2114, "prompt_s": 179.0, "gen_tokens": 31, "gen_s": 20.0,
+                       "load_s": 2.0, "total_s": 201.0}]
+        return r
+
+    env.monkeypatch.setattr(app_support, "run_request", with_calls)
+    at = ask(login())
+    assert any("prompt 2114 tok en 179 s · génération 31 tok en 20 s" in c.value for c in at.caption)

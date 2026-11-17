@@ -11,6 +11,7 @@ from .graph import run_agent
 from .mcp_client import approve_and_create_ticket, proposal_is_safe
 from .runtime import build_agent
 from .ticket_draft import build_ticket_draft
+from .timing import collect
 
 DEMO_PHOTOS = {"Aucune": None, "Panneau AL-01": "data/demo/panel_AL-01.png",
                "Photo floue": "data/demo/panel_blurry.png", "Voyant sans code": "data/demo/panel_no_code.png"}
@@ -42,11 +43,12 @@ def run_request(question: str, user: dict, audit, *, image: bytes | None = None,
     t0 = time.time()
     with connect() as conn:
         graph, prompt, model = build_agent(conn, timeout_s, judge=judge)
-        out = run_agent(graph, question, user, image=image, equipment_id=equipment_id)
+        with collect() as calls:
+            out = run_agent(graph, question, user, image=image, equipment_id=equipment_id)
     elapsed = time.time() - t0
     rid = audit.log_request(out, user, question, elapsed, prompt=prompt["version"], model=model, judge=judge)
     return {"out": out, "question": question, "elapsed": elapsed, "request_id": rid, "prompt": prompt["version"],
-            "model": model}
+            "model": model, "calls": calls}
 
 
 def fetch_element(conn, groups: list[str], document_id: str, element_id: str) -> dict | None:

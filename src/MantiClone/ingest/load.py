@@ -71,7 +71,10 @@ def load_pdf(conn: psycopg.Connection, pdf: str | Path, embed=None, fig_dir="dat
 
 def connect() -> psycopg.Connection:
     load_dotenv()
-    conn = psycopg.connect(os.environ["DATABASE_URL"])
+    # TCP keepalives: a run can leave the connection idle for 10+ minutes (model calls); without them Docker/WSL or
+    # Windows may drop it silently and the next query fails with "connection abort".
+    conn = psycopg.connect(os.environ["DATABASE_URL"], keepalives=1, keepalives_idle=30, keepalives_interval=10,
+                           keepalives_count=5)
     register_vector(conn)
     return conn
 
