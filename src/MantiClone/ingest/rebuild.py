@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 
 from .describe import DEFAULT_VLM_MODEL, PROMPT_FILE, ollama_describer, run as run_describe
 from .load import connect, default_embedder, load_pdf
+from .ocr import run as ocr_run, tesseract_ocr
 
 DEFAULT_PDF = Path("data/raw/Manuel_Maintenance_SAN_Projet_Integrateur.pdf")
 MIGRATIONS_DIR = Path("db/init")
@@ -96,6 +97,8 @@ def rebuild(
     fig_dir: str = "data/processed/figures",
     embedder=None,
     describer=None,
+    run_ocr: bool = False,  # the command line turns it on (--no-ocr to skip); library callers opt in
+    ocr_fn=None,
     migrations_dir: Path = MIGRATIONS_DIR,
 ) -> dict:
     load_dotenv()
@@ -139,7 +142,19 @@ def rebuild(
         else:
             print("4. Skipping VLM figure descriptions (--no-vlm).")
 
-        print("5. Verifying index integrity...")
+        ocr_counts = {"read": 0, "cached": 0, "skipped": 0, "empty": 0}
+        if run_ocr:
+            print("5. Reading figure text with OCR (cached)...")
+            if ocr_fn is None:
+                ocr_fn, engine = tesseract_ocr()
+            else:
+                engine = "custom"
+            ocr_counts = ocr_run(conn, ocr_fn, embed=embed, engine=engine, commit=True)
+            print(f"   OCR counts: {ocr_counts}")
+        else:
+            print("5. Skipping figure OCR (--no-ocr).")
+
+        print("6. Verifying index integrity...")
         counts = verify_index(conn, doc_id)
         check_counts(counts)
 
@@ -152,7 +167,8 @@ def rebuild(
         print(f"   Text Embeddings : {counts['text_embeddings']}")
         print(f"   Figures         : {counts['figures']} (described: {counts['described_figures']})")
         print("=" * 50)
-        return {**counts, "doc_id": doc_id, "revision": revision, "sha256": sha256, "status": status, "vlm": vlm_counts}
+        return {**counts, "doc_id": doc_id, "revision": revision, "sha256": sha256, "status": status, "vlm": vlm_counts,
+                "ocr": ocr_counts}
 
 
 def main(argv: list[str] | None = None):
@@ -161,11 +177,12 @@ def main(argv: list[str] | None = None):
     ap.add_argument("--drop", action="store_true", help="Drop index tables before rebuilding")
     ap.add_argument("--yes", action="store_true", help="Confirm that --drop may delete the index tables")
     ap.add_argument("--no-vlm", action="store_true", help="Skip VLM figure description step")
+    ap.add_argument("--no-ocr", action="store_true", help="Skip the OCR step on figures")
     args = ap.parse_args(argv)
     if args.drop and not args.yes:
         load_dotenv()
         ap.error(f"--drop deletes the index tables of {describe_target()}; add --yes to confirm")
-    rebuild(pdf_path=args.pdf, drop=args.drop, run_vlm=not args.no_vlm)
+    rebuild(pdf_path=args.pdf, drop=args.drop, run_vlm=not args.no_vlm, run_ocr=not args.no_ocr)
 
 
 if __name__ == "__main__":

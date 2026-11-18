@@ -24,6 +24,8 @@ def passage_text(e: Element) -> str:
     body = f"{heading}\n{e.text}" if heading else e.text
     if e.meta.get("vlm_description"):  # machine-generated observation, searchable but never quoted as manual text
         body += "\n" + e.meta["vlm_description"]
+    if e.meta.get("ocr_text"):  # machine-read text printed on the figure, same status as the description
+        body += "\n" + e.meta["ocr_text"]
     return body
 
 

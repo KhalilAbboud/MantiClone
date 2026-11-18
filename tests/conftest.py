@@ -25,3 +25,9 @@ def ticket_db_url():
     except psycopg.OperationalError:
         pytest.skip("test database not reachable")
     return url
+
+
+@pytest.fixture(scope="session")
+def test_db_url(ticket_db_url):
+    """Same dedicated test database, under a name that fits non-ticket tests."""
+    return ticket_db_url

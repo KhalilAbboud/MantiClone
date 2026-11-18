@@ -31,6 +31,9 @@ def format_sources(evidence: list[Evidence], max_chars: int = MAX_SOURCE_CHARS) 
         if e.description:
             body += ("\n[Description générée par un modèle de vision, observation non vérifiée, "
                      f"pas un extrait du manuel :\n{_safe(e.description)}]")
+        if getattr(e, "ocr_text", None):
+            body += ("\n[Texte lu sur l'image par OCR, lecture automatique non vérifiée, "
+                     f"pas un extrait du manuel :\n{_safe(e.ocr_text)}]")
         block = (f'<source element_id="{e.element_id}" document_id="{e.document_id}" '
                  f'page="{e.page}" type="{e.modality}">\n{body}\n</source>')
         if kept and used + len(block) > max_chars:

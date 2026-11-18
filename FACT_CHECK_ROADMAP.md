@@ -5,7 +5,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | Étape | Statut |
 |---|---|
 | 1. Stockage vectoriel (pgvector) | Fait, sauf l'index d'images (inutilisé) |
-| 2. Meilleure recherche | **Partiel** : texte seulement ; pas d'embeddings d'images ni d'OCR |
+| 2. Meilleure recherche | **Partiel** : OCR des figures fait (Tesseract) ; pas d'embeddings d'images (CLIP) ni d'images transmises au modèle de réponse |
 | 3. Orchestration agentique | Fait (LangGraph ; LangChain non utilisé) |
 | 4. MCP + validation humaine | Fait |
 | 5. Sécurité et gouvernance | Fait |
@@ -28,7 +28,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | Recherche hybride | Dense (E5) + texte intégral + RRF. **Texte seulement** : pas de recherche par image. |
 | Reranker multilingue | Essayé (mMiniLMv2), **moins bon que RRF** sur Q01–Q12 ; version adaptée : pas d'amélioration sur les questions réelles. Non utilisé par défaut. |
 | Tableaux | Une ligne par ligne de tableau ; les autres lignes d'un petit tableau (6 lignes ou moins) rejoignent les preuves (`tests/test_table_siblings.py`). |
-| OCR | **Non implémenté** (le manuel est un PDF avec texte). |
+| OCR | **Fait pour les figures** : Tesseract fra+eng, trois lectures fusionnées, texte dans `meta['ocr_text']`, indexé (dense + texte intégral), jamais cité comme extrait du manuel ; cache par image et par moteur ; `rebuild_index.py --no-ocr` pour l'ignorer. **Non fait** : pages sans couche texte, photos envoyées par l'utilisateur. |
 | Sélection des preuves | Top 5 RRF + éléments liés + figures de la page + lignes du même petit tableau ; plafond de 8 éléments (+4 pour les tableaux) et 2 figures. |
 | Validation des citations | Contrôle structurel (document, page, élément récupérés) ; juge sémantique **facultatif** (non utilisé dans les évaluations de réponses ; ses affirmations ne bloquent pas) ; au plus 4 citations, appliqué en code (`trim_citations`) après validation. |
 

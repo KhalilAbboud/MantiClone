@@ -27,7 +27,8 @@ def looks_injected(text: str | None) -> bool:
 
 
 def _evidence_text(e) -> str:
-    return " ".join(x for x in (e.text, e.description, e.heading, " ".join(e.header or [])) if x)
+    return " ".join(x for x in (e.text, e.description, getattr(e, "ocr_text", None), e.heading,
+                                " ".join(e.header or [])) if x)
 
 
 def filter_evidence(evidence: list) -> tuple[list, list[str]]:
