@@ -14,6 +14,8 @@ from MantiClone.mcp_server.auth import mint_auth_token, secret_from_env
 
 from MantiClone.ingest.describe import DEFAULT_VLM_MODEL
 
+from MantiClone.retrieval.clip import text_encoder
+
 from .deps import make_retrieve_fn
 from .timing import TimedClient
 from .graph import AgentConfig, Deps, build_graph
@@ -45,12 +47,19 @@ def make_client():
         os.environ.get("VLM_MODEL", DEFAULT_VLM_MODEL)
 
 
-def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True):
+def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True, clip: bool | None = None,
+                images: int | None = None):
     """Returns (graph, prompt, model). The spec's 60 s timeout assumes a GPU; a laptop needs minutes."""
     client, model = make_client()
     prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', ANSWER_PROMPT_DEFAULT)}")
     fetch_tickets = make_fetch_tickets_fn() if mcp else None
-    deps = Deps(make_retrieve_fn(conn, default_embedder()), make_synthesize_fn(client, model, prompt),
+    if clip is None:  # image search is off until measured on the retrieval eval (eval/run_retrieval_eval.py --clip)
+        clip = os.environ.get("MAINTIDOC_CLIP", "0") == "1"
+    if images is None:  # figures sent to the answer model: off until measured (MAINTIDOC_IMAGES=1), at most 2
+        images = int(os.environ.get("MAINTIDOC_IMAGES", "0"))
+    images = max(0, min(images, 2))
+    retrieve = make_retrieve_fn(conn, default_embedder(), clip_text=text_encoder()) if clip else make_retrieve_fn(conn, default_embedder())
+    deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images),
                 make_analyze_fn(client, model, load_prompt("visual_analysis_v1")),
                 judge=make_judge_fn(client, model, load_prompt(f"evidence_check_{os.environ.get('JUDGE_PROMPT', 'v2')}")) if judge else None,
                 fetch_tickets=fetch_tickets)

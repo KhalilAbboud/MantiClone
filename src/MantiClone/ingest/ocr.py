@@ -20,12 +20,21 @@ from .load import connect, default_embedder, embedding_input
 CACHE_DIR = Path("data/processed/ocr")
 DEFAULT_LANG = "fra+eng"
 MAX_CHARS = 1500
+CLEAN_VERSION = 2  # part of the cache key: changing how text is cleaned re-reads the figures
+_DISK_ID = re.compile(r"\bB[0O][0-9OSGZI]\b")  # disk labels B01..B09 as Tesseract garbles them: BO3, BOS, BOG
+_CONFUSED = str.maketrans("OSGZI", "05621")
+
+
+def fix_disk_ids(text: str) -> str:
+    """BO3 -> B03, BOS -> B05, BOG -> B06: the O/S/G Tesseract reads for 0/5/6 in disk labels. Narrow on purpose (a B,
+    a zero or an O, one more character, nothing around it), so words like BIOS or BOSS are left alone."""
+    return _DISK_ID.sub(lambda m: m.group(0).translate(_CONFUSED), text)
 
 
 def clean(text: str) -> str:
     """Whitespace squeezed, lines with fewer than 2 letters or digits dropped (OCR noise on lines and arrows)."""
     lines = (re.sub(r"\s+", " ", line).strip() for line in text.splitlines())
-    return "\n".join(line for line in lines if sum(c.isalnum() for c in line) >= 2)[:MAX_CHARS]
+    return fix_disk_ids("\n".join(line for line in lines if sum(c.isalnum() for c in line) >= 2)[:MAX_CHARS])
 
 
 PASSES = ((6, 1), (6, 2), (11, 2))  # (page segmentation mode, upscale): see tesseract_ocr
@@ -84,7 +93,7 @@ def run(conn, ocr_fn, embed=None, engine: str = "ocr", cache_dir=CACHE_DIR, comm
                         "WHERE modality='figure' ORDER BY id").fetchall()
     for pk, eid, page, text, image_path, meta in rows:
         image = Path(image_path).read_bytes()
-        key = f"{hashlib.sha256(image).hexdigest()[:16]}.{engine_tag}"
+        key = f"{hashlib.sha256(image).hexdigest()[:16]}.{engine_tag}.c{CLEAN_VERSION}"
         if meta.get("ocr_key") == key:
             counts["skipped"] += 1
             continue

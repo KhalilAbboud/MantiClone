@@ -12,8 +12,8 @@ def test_connect_asks_for_tcp_keepalives(monkeypatch):
     monkeypatch.setattr(load.psycopg, "connect", lambda url, **kw: seen.update(url=url, **kw) or "conn")
     monkeypatch.setattr(load, "register_vector", lambda c: None)
     assert load.connect() == "conn"
-    assert seen == {"url": "postgresql://u:p@localhost:5432/x", "keepalives": 1, "keepalives_idle": 30,
-                    "keepalives_interval": 10, "keepalives_count": 5}
+    assert seen == {"url": "postgresql://u:p@localhost:5432/x", "connect_timeout": 10, "keepalives": 1,
+                    "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 5}
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="socket options are read back on Linux only")

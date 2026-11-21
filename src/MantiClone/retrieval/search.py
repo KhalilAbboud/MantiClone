@@ -36,6 +36,15 @@ def dense_keys(conn: psycopg.Connection, query_vec, k: int = 10, groups=DEFAULT_
     return [(r[0], r[1]) for r in rows]
 
 
+def image_keys(conn: psycopg.Connection, text_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[tuple[str, str]]:
+    """Figures ranked by CLIP similarity between the question (text_vec, from the CLIP text encoder) and the picture."""
+    rows = conn.execute(
+        "SELECT e.document_id, e.element_id FROM image_embeddings i JOIN elements e ON e.id = i.element_pk "
+        "WHERE e.acl_groups && %s ORDER BY i.embedding <=> %s LIMIT %s",
+        (groups, text_vec, k)).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
 def fulltext_keys(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS) -> list[tuple[str, str]]:
     q = build_tsquery(question)
     if q is None:
@@ -50,6 +59,10 @@ def fulltext_keys(conn: psycopg.Connection, question: str, k: int = 10, groups=D
 def dense(conn: psycopg.Connection, query_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[str]:
     """Bare element ids (eval/legacy callers). The agent uses dense_keys."""
     return [eid for _, eid in dense_keys(conn, query_vec, k, groups)]
+
+
+def image(conn: psycopg.Connection, text_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[str]:
+    return [eid for _, eid in image_keys(conn, text_vec, k, groups)]
 
 
 def fulltext(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS) -> list[str]:

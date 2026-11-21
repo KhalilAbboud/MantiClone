@@ -5,7 +5,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | Étape | Statut |
 |---|---|
 | 1. Stockage vectoriel (pgvector) | Fait, sauf l'index d'images (inutilisé) |
-| 2. Meilleure recherche | **Partiel** : OCR des figures fait (Tesseract) ; pas d'embeddings d'images (CLIP) ni d'images transmises au modèle de réponse |
+| 2. Meilleure recherche | **Fait, avec réserve** : OCR des figures (Tesseract) et recherche par image (CLIP) implémentés et mesurés ; CLIP désactivé par défaut (pas de gain net sur les classements) ; les images ne sont pas transmises au modèle de réponse |
 | 3. Orchestration agentique | Fait (LangGraph ; LangChain non utilisé) |
 | 4. MCP + validation humaine | Fait |
 | 5. Sécurité et gouvernance | Fait |
@@ -17,7 +17,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | Point | Réalité |
 |---|---|
 | PGVector | Tables `documents`, `elements`, `text_embeddings` ; recherche par distance cosinus. |
-| Index textuel / visuel séparés | **Non.** `image_embeddings` existe mais n'est pas utilisée. Les figures sont recherchées par leur description générée par le modèle de vision (`meta['vlm_description']`), jamais citée comme extrait du manuel. Décision de garder cette approche ; une comparaison avec CLIP n'a pas été faite. |
+| Index textuel / visuel séparés | **Oui, mesuré.** `image_embeddings` contient un vecteur CLIP par figure (`python -m MantiClone.ingest.clip_index`, ou `rebuild_index.py`). Les figures sont aussi recherchées par leur description générée (`meta['vlm_description']`) et par le texte lu par OCR (`meta['ocr_text']`), jamais cités comme extrait du manuel. La recherche par image est une troisième liste fusionnée par RRF ; elle est **désactivée par défaut** (`MAINTIDOC_CLIP=1` pour l'activer) : voir `docs/RESULTS.md`. |
 | Métadonnées et provenance | Document, révision, page, identifiant d'élément, modalité, groupes d'accès. Les identifiants d'éléments sont **uniques par document** (pas préfixés) : recherche, preuves et citations travaillent sur le couple (document, élément). |
 | Persistance et mise à jour | Chargement idempotent (empreinte SHA-256 + révision) ; reconstruction reproductible : `scripts/rebuild_index.py` (`--drop` demande `--yes`). Charger une nouvelle révision d'un document supprime les anciennes (les requêtes adressent `(document_id, element_id)` sans révision). |
 
@@ -25,7 +25,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 
 | Point | Réalité |
 |---|---|
-| Recherche hybride | Dense (E5) + texte intégral + RRF. **Texte seulement** : pas de recherche par image. |
+| Recherche hybride | Dense (E5) + texte intégral + RRF ; en option, recherche par image (CLIP) comme troisième liste. |
 | Reranker multilingue | Essayé (mMiniLMv2), **moins bon que RRF** sur Q01–Q12 ; version adaptée : pas d'amélioration sur les questions réelles. Non utilisé par défaut. |
 | Tableaux | Une ligne par ligne de tableau ; les autres lignes d'un petit tableau (6 lignes ou moins) rejoignent les preuves (`tests/test_table_siblings.py`). |
 | OCR | **Fait pour les figures** : Tesseract fra+eng, trois lectures fusionnées, texte dans `meta['ocr_text']`, indexé (dense + texte intégral), jamais cité comme extrait du manuel ; cache par image et par moteur ; `rebuild_index.py --no-ocr` pour l'ignorer. **Non fait** : pages sans couche texte, photos envoyées par l'utilisateur. |

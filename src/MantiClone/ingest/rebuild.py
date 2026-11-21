@@ -13,7 +13,9 @@ from dotenv import load_dotenv
 
 from .describe import DEFAULT_VLM_MODEL, PROMPT_FILE, ollama_describer, run as run_describe
 from .load import connect, default_embedder, load_pdf
+from .clip_index import run as clip_run
 from .ocr import run as ocr_run, tesseract_ocr
+from MantiClone.retrieval.clip import IMAGE_MODEL, image_encoder
 
 DEFAULT_PDF = Path("data/raw/Manuel_Maintenance_SAN_Projet_Integrateur.pdf")
 MIGRATIONS_DIR = Path("db/init")
@@ -99,6 +101,8 @@ def rebuild(
     describer=None,
     run_ocr: bool = False,  # the command line turns it on (--no-ocr to skip); library callers opt in
     ocr_fn=None,
+    run_clip: bool = False,  # same convention as run_ocr
+    clip_fn=None,
     migrations_dir: Path = MIGRATIONS_DIR,
 ) -> dict:
     load_dotenv()
@@ -154,7 +158,15 @@ def rebuild(
         else:
             print("5. Skipping figure OCR (--no-ocr).")
 
-        print("6. Verifying index integrity...")
+        clip_counts = {"encoded": 0, "skipped": 0}
+        if run_clip:
+            print("6. Encoding figures with CLIP (visual index)...")
+            clip_counts = clip_run(conn, clip_fn or image_encoder(), IMAGE_MODEL if clip_fn is None else "custom", commit=True)
+            print(f"   CLIP counts: {clip_counts}")
+        else:
+            print("6. Skipping the CLIP visual index (--no-clip).")
+
+        print("7. Verifying index integrity...")
         counts = verify_index(conn, doc_id)
         check_counts(counts)
 
@@ -168,7 +180,7 @@ def rebuild(
         print(f"   Figures         : {counts['figures']} (described: {counts['described_figures']})")
         print("=" * 50)
         return {**counts, "doc_id": doc_id, "revision": revision, "sha256": sha256, "status": status, "vlm": vlm_counts,
-                "ocr": ocr_counts}
+                "ocr": ocr_counts, "clip": clip_counts}
 
 
 def main(argv: list[str] | None = None):
@@ -178,11 +190,12 @@ def main(argv: list[str] | None = None):
     ap.add_argument("--yes", action="store_true", help="Confirm that --drop may delete the index tables")
     ap.add_argument("--no-vlm", action="store_true", help="Skip VLM figure description step")
     ap.add_argument("--no-ocr", action="store_true", help="Skip the OCR step on figures")
+    ap.add_argument("--no-clip", action="store_true", help="Skip the CLIP image index")
     args = ap.parse_args(argv)
     if args.drop and not args.yes:
         load_dotenv()
         ap.error(f"--drop deletes the index tables of {describe_target()}; add --yes to confirm")
-    rebuild(pdf_path=args.pdf, drop=args.drop, run_vlm=not args.no_vlm, run_ocr=not args.no_ocr)
+    rebuild(pdf_path=args.pdf, drop=args.drop, run_vlm=not args.no_vlm, run_ocr=not args.no_ocr, run_clip=not args.no_clip)
 
 
 if __name__ == "__main__":

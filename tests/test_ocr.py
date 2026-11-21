@@ -19,6 +19,17 @@ def test_clean_squeezes_blanks_and_drops_noise_lines():
     assert len(ocr.clean("mot " * 2000)) == ocr.MAX_CHARS
 
 
+@pytest.mark.parametrize("raw,fixed", [("BO1 BO2 BO3", "B01 B02 B03"), ("BO4 BOS BOG", "B04 B05 B06"), ("Disque B03 / BO3", "Disque B03 / B03"),
+                                      ("B0Z", "B02"), ("B0I", "B01"), ("(BO3)", "(B03)"), ("B03.", "B03.")])
+def test_garbled_disk_ids_are_restored(raw, fixed):
+    assert ocr.fix_disk_ids(raw) == fixed and ocr.clean(raw + "\nx") == fixed  # clean() applies it too
+
+
+@pytest.mark.parametrize("word", ["BIOS", "BOSS", "BOGUS", "Bob", "BOS3", "XBO3", "bo3", "B0", "B1O", "AL-O1", "PO3"])
+def test_other_text_is_left_alone(word):
+    assert ocr.fix_disk_ids(f"a {word} b") == f"a {word} b"
+
+
 def test_merge_keeps_first_appearance_and_ignores_case_and_accents():
     assert ocr.merge(["Contrôleur A\nHBA1", "CONTROLEUR A\nZoning\nhba1", "Zoning"]) == "Contrôleur A\nHBA1\nZoning"
 
@@ -146,7 +157,7 @@ def test_run_stores_the_text_reembeds_and_makes_it_searchable(db, tmp_path):
     counts = ocr.run(db, r.ocr, r.embed, "eng-test", cache_dir=tmp_path / "cache")
     assert counts == {"read": 2, "cached": 0, "skipped": 0, "empty": 0}
     meta, first_dim = fetch(db, "FIG-A")
-    assert meta["ocr_text"] == "HBA2 Fabric FC A" and meta["ocr_generated"] is True and meta["ocr_key"].endswith(".eng_test")
+    assert meta["ocr_text"] == "HBA2 Fabric FC A" and meta["ocr_generated"] is True and meta["ocr_key"].endswith(f".eng_test.c{ocr.CLEAN_VERSION}")
     assert first_dim == 1.0 and all("HBA2 Fabric FC A" in t and t.startswith("passage: ") for t in r.inputs)
     hit = db.execute("SELECT element_id FROM elements WHERE document_id='DOC-OCR-T' AND tsv @@ plainto_tsquery('simple', 'hba2') "
                      "ORDER BY 1").fetchall()
@@ -162,6 +173,15 @@ def test_report_shows_what_was_read_per_figure(db, tmp_path):
     db.execute("UPDATE elements SET meta = '{}' WHERE element_id='FIG-B' AND document_id='DOC-OCR-T'")
     ocr.run(db, r.ocr, r.embed, "v2", cache_dir=tmp_path / "c")
     assert ocr.report(db)[1] == "FIG-B: (no text found)"
+
+
+def test_a_search_for_b03_finds_a_figure_whose_label_was_read_bo3(db, tmp_path):
+    r = Recorder("Disque BO3 Controleur")
+    ocr.run(db, r.ocr, r.embed, "v1", cache_dir=tmp_path / "c")
+    assert fetch(db, "FIG-A")[0]["ocr_text"] == "Disque B03 Controleur"
+    hit = db.execute("SELECT element_id FROM elements WHERE document_id='DOC-OCR-T' AND tsv @@ plainto_tsquery('simple', 'b03') "
+                     "ORDER BY 1").fetchall()
+    assert hit == [("FIG-A",), ("FIG-B",)]
 
 
 def test_run_is_idempotent_cached_and_keyed_by_engine(db, tmp_path):
