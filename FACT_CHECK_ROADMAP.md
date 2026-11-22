@@ -5,7 +5,7 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | Étape | Statut |
 |---|---|
 | 1. Stockage vectoriel (pgvector) | Fait, sauf l'index d'images (inutilisé) |
-| 2. Meilleure recherche | **Fait, avec réserve** : OCR des figures (Tesseract) et recherche par image (CLIP) implémentés et mesurés ; CLIP désactivé par défaut (pas de gain net sur les classements) ; les images ne sont pas transmises au modèle de réponse |
+| 2. Meilleure recherche | **Fait, avec réserves** : OCR des figures (Tesseract) et recherche par image (CLIP) implémentés et mesurés, CLIP désactivé par défaut (pas de gain net sur les classements) ; images transmises au modèle de réponse : option implémentée (`MAINTIDOC_IMAGES=1`), inutilisable sur ce portable (contexte de 4096 tokens dépassé), comparaison multimodal / texte seul non faite |
 | 3. Orchestration agentique | Fait (LangGraph ; LangChain non utilisé) |
 | 4. MCP + validation humaine | Fait |
 | 5. Sécurité et gouvernance | Fait |

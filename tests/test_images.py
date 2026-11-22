@@ -42,6 +42,12 @@ def test_the_first_figure_among_the_sources_is_attached_and_shrunk(figs):
     assert syn.figure_images(evidence, 0) == []
 
 
+def test_the_side_is_a_parameter_with_a_default_of_640(figs):
+    evidence = [ev("FIG-A", "figure", path=figs["FIG-A"])]
+    assert png_size(syn.figure_images(evidence, 1)[0][1])[0] == 640
+    assert png_size(syn.figure_images(evidence, 1, max_side=200)[0][1])[0] == 200
+
+
 def test_a_missing_file_a_text_element_and_a_figure_without_path_are_skipped(figs):
     evidence = [ev("FIG-X", "figure", path="/nonexistent/x.png"), ev("FIG-N", "figure"), ev("T-1", path=figs["FIG-A"]),
                 ev("FIG-B", "figure", path=figs["FIG-B"])]

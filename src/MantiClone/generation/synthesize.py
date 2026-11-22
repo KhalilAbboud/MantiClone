@@ -8,7 +8,7 @@ from MantiClone.retrieval.evidence import Evidence
 from .schema import AnswerOut
 
 NUM_CTX, NUM_PREDICT = 4096, 700
-FIGURE_MAX_SIDE = 640  # px: a picture costs prompt tokens (CPU time) in proportion to its area
+FIGURE_MAX_SIDE = 640  # px. Shrinking does not save tokens with Qwen3-VL on Ollama (>= ~1000 per image, measured 640 and 384 px)
 MAX_SOURCE_CHARS = 6000  # prompt + examples + sources + answer must fit num_ctx (4096); retrieved first
 
 
