@@ -118,7 +118,7 @@ def wiring(monkeypatch):
     monkeypatch.chdir(ROOT)
     monkeypatch.delenv("ANSWER_PROMPT", raising=False)
     monkeypatch.delenv("VLM_MODEL", raising=False)
-    monkeypatch.setattr(runtime, "make_client", lambda: (object(), "fake-model"))
+    monkeypatch.setattr(runtime, "make_client", lambda backend="ollama": (object(), "fake-model"))
     monkeypatch.setattr(runtime, "default_embedder", lambda: None)
     monkeypatch.setattr(runtime, "make_retrieve_fn", lambda conn, emb: (lambda q, g: []))
     monkeypatch.setattr(runtime, "make_fetch_tickets_fn", lambda: (lambda eq, user: []))

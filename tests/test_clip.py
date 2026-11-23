@@ -187,7 +187,7 @@ def wiring(monkeypatch):
     monkeypatch.chdir(ROOT)
     for var in ("MAINTIDOC_CLIP", "ANSWER_PROMPT", "VLM_MODEL"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(runtime, "make_client", lambda: (object(), "fake-model"))
+    monkeypatch.setattr(runtime, "make_client", lambda backend="ollama": (object(), "fake-model"))
     monkeypatch.setattr(runtime, "default_embedder", lambda: None)
     monkeypatch.setattr(runtime, "text_encoder", lambda: "CLIP-TEXT")
     monkeypatch.setattr(runtime, "make_fetch_tickets_fn", lambda: (lambda eq, user: []))

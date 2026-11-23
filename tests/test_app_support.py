@@ -113,7 +113,7 @@ def test_run_request_audits_once_and_returns_the_page_data(monkeypatch, tmp_path
     out = {"final": AnswerOut(status="insufficient_evidence", answer="x"), "trace": ["authz"], "llm_calls": 0, "evidence": []}
     seen = {}
     monkeypatch.setattr(s, "connect", lambda: contextlib.nullcontext("conn"))
-    monkeypatch.setattr(s, "build_agent", lambda conn, t, judge=True: seen.update(t=t, judge=judge) or ("g", {"version": "v3"}, "m"))
+    monkeypatch.setattr(s, "build_agent", lambda conn, t, judge=True, backend="ollama": seen.update(t=t, judge=judge) or ("g", {"version": "v3"}, "m"))
     monkeypatch.setattr(s, "run_agent", lambda g, q, u, image=None, equipment_id=None: seen.update(q=q, eq=equipment_id) or out)
     audit = AuditLog(tmp_path / "a.jsonl")
     r = s.run_request("Question ?", USER, audit, equipment_id="SAN-LAB-2000", timeout_s=60)
@@ -127,7 +127,7 @@ def test_run_request_returns_the_model_calls_made_during_the_run(monkeypatch, tm
     from MantiClone.agent import timing
     out = {"final": AnswerOut(status="insufficient_evidence", answer="x"), "trace": ["authz"], "llm_calls": 1, "evidence": []}
     monkeypatch.setattr(s, "connect", lambda: contextlib.nullcontext("conn"))
-    monkeypatch.setattr(s, "build_agent", lambda conn, t, judge=True: ("g", {"version": "v3"}, "m"))
+    monkeypatch.setattr(s, "build_agent", lambda conn, t, judge=True, backend="ollama": ("g", {"version": "v3"}, "m"))
     monkeypatch.setattr(s, "run_agent", lambda *a, **k: timing.record(SimpleNamespace(prompt_eval_count=10)) or out)
     r = s.run_request("Question ?", USER, AuditLog(tmp_path / "a.jsonl"))
     assert [c["prompt_tokens"] for c in r["calls"]] == [10]

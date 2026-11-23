@@ -179,3 +179,16 @@ def test_the_caption_shows_the_prompt_and_generation_split(env):
     env.monkeypatch.setattr(app_support, "run_request", with_calls)
     at = ask(login())
     assert any("prompt 2114 tok en 179 s · génération 31 tok en 20 s" in c.value for c in at.caption)
+
+
+def test_the_backend_selector_defaults_to_ollama_and_its_choice_reaches_the_run(env):
+    seen = {}
+    env.monkeypatch.setattr(app_support, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
+    box = lambda at: next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle"))
+    at = login()
+    assert list(box(at).options) == ["ollama", "groq"] and box(at).value == "ollama"
+    ask(at)
+    assert seen["backend"] == "ollama"
+    box(at).select("groq").run()  # the widgets are rebuilt after every run: look the selector up again
+    ask(at)
+    assert seen["backend"] == "groq"
