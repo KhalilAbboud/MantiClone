@@ -13,5 +13,26 @@ services:
       test: ["CMD-SHELL", "pg_isready -U manticlone"]
       interval: 5s
       retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    # No env_file on purpose: the .env of the laptop points DATABASE_URL and OLLAMA_HOST at localhost.
+    environment:
+      DATABASE_URL: postgresql://manticlone:${POSTGRES_PASSWORD}@db:5432/manticlone
+      OLLAMA_HOST: ${DOCKER_OLLAMA_HOST:-http://host.docker.internal:11434}
+      VLM_MODEL: ${VLM_MODEL:-qwen3-vl:4b-instruct}
+      MCP_SECRET: ${MCP_SECRET}
+      MAINTIDOC_CLIP: ${MAINTIDOC_CLIP:-0}
+      MAINTIDOC_IMAGES: ${MAINTIDOC_IMAGES:-0}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports: ["8501:8501"]
+    volumes:
+      - ./data:/app/data
+      - hfcache:/home/app/.cache/huggingface
 volumes:
   pgdata:
+  hfcache:
