@@ -42,6 +42,9 @@ with st.sidebar:
     if st.button("Déconnexion"):
         ss.clear()
         st.rerun()
+    st.divider()
+    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"], index=0,
+                           help="groq utilise GROQ_API_KEY depuis .env")
 
 st.title("🛠️ MaintiDoc")
 job = ss.get("job")
@@ -66,7 +69,7 @@ if go and question.strip():
     for key in ("result", "error", "draft", "draft_sha", "ticket"):
         ss.pop(key, None)
     ss.job = Job(lambda: run_request(question.strip(), user, audit, image=image,
-                                     equipment_id=equipment.strip() or None))
+                                     equipment_id=equipment.strip() or None, backend=backend))
     st.rerun()
 
 if ss.get("error"):

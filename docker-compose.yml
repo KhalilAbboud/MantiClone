@@ -27,6 +27,8 @@ services:
       MCP_SECRET: ${MCP_SECRET}
       MAINTIDOC_CLIP: ${MAINTIDOC_CLIP:-0}
       MAINTIDOC_IMAGES: ${MAINTIDOC_IMAGES:-0}
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports: ["8501:8501"]

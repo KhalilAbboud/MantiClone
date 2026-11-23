@@ -38,11 +38,11 @@ class Job:
 
 
 def run_request(question: str, user: dict, audit, *, image: bytes | None = None, equipment_id: str | None = None,
-                judge: bool = False, timeout_s: float = 900) -> dict:
+                judge: bool = False, timeout_s: float = 900, backend: str = "ollama") -> dict:
     """Runs the whole graph for an authenticated user and writes the audit record. Returns what the page shows."""
     t0 = time.time()
     with connect() as conn:
-        graph, prompt, model = build_agent(conn, timeout_s, judge=judge)
+        graph, prompt, model = build_agent(conn, timeout_s, judge=judge, backend=backend)
         with collect() as calls:
             out = run_agent(graph, question, user, image=image, equipment_id=equipment_id)
     elapsed = time.time() - t0

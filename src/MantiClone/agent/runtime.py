@@ -41,16 +41,27 @@ def load_prompt(name: str) -> dict:
     return yaml.safe_load(Path(f"prompts/{name}.yaml").read_text(encoding="utf-8"))
 
 
-def make_client():
+def make_client(backend: str = "ollama"):
     load_dotenv()
+    if backend == "groq":
+        try:
+            from openai import OpenAI as _OAI
+        except ImportError as e:
+            raise ImportError("Install openai: uv add openai") from e
+        from .groq_compat import GroqCompat
+        key = os.environ.get("GROQ_API_KEY", "")
+        if not key:
+            raise EnvironmentError("GROQ_API_KEY not set in .env")
+        model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+        return GroqCompat(_OAI(api_key=key, base_url="https://api.groq.com/openai/v1")), model
     return TimedClient(Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1800)), \
         os.environ.get("VLM_MODEL", DEFAULT_VLM_MODEL)
 
 
 def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True, clip: bool | None = None,
-                images: int | None = None):
+                images: int | None = None, backend: str = "ollama"):
     """Returns (graph, prompt, model). The spec's 60 s timeout assumes a GPU; a laptop needs minutes."""
-    client, model = make_client()
+    client, model = make_client(backend=backend)
     prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', ANSWER_PROMPT_DEFAULT)}")
     fetch_tickets = make_fetch_tickets_fn() if mcp else None
     if clip is None:  # image search is off until measured on the retrieval eval (eval/run_retrieval_eval.py --clip)
