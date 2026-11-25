@@ -20,6 +20,7 @@ from .load import connect, default_embedder, embedding_input
 CACHE_DIR = Path("data/processed/ocr")
 DEFAULT_LANG = "fra+eng"
 MAX_CHARS = 1500
+MAX_SIDE = 1200  # px: a phone photo is shrunk before the passes (two of them double it)
 CLEAN_VERSION = 2  # part of the cache key: changing how text is cleaned re-reads the figures
 _DISK_ID = re.compile(r"\bB[0O][0-9OSGZI]\b")  # disk labels B01..B09 as Tesseract garbles them: BO3, BOS, BOG
 _CONFUSED = str.maketrans("OSGZI", "05621")
@@ -74,6 +75,7 @@ def tesseract_ocr(lang: str = DEFAULT_LANG, passes=PASSES):
 
     def ocr(image: bytes) -> str:
         base = Image.open(io.BytesIO(image)).convert("L")
+        base.thumbnail((MAX_SIDE, MAX_SIDE))
         readings = []
         for psm, scale in passes:
             img = base if scale == 1 else base.resize((base.width * scale, base.height * scale), Image.LANCZOS)

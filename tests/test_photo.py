@@ -44,7 +44,7 @@ def test_photo_observations_feed_the_gate_retrieval_and_the_answer():
     f = Fake(READABLE)
     out = run_agent(f.graph(), "Voici une photo du panneau. Que signifie ce voyant orange ?", USER, image=PHOTO)
     assert out["final"].status == "answered"
-    assert out["trace"] == ["authz", "analyze_image", "gate", "retrieve", "synthesize", "verify", "respond"]
+    assert out["trace"] == ["authz", "analyze_image", "gate", "retrieve", "photo_gate", "synthesize", "verify", "respond"]
     assert out["llm_calls"] == 2  # the photo analysis counts against the budget
     assert f.queries[0].endswith("AL-01")  # the code read on the photo reaches the search
     assert f.synth_obs[0]["alarm_code"] == "AL-01"  # and the answer step, labelled as unverified in its prompt
@@ -57,17 +57,18 @@ def test_a_led_in_the_photo_without_a_readable_code_still_asks_for_clarification
     assert out["trace"] == ["authz", "analyze_image", "gate", "clarify"]
 
 
-def test_unreadable_photo_asks_for_a_better_one():
+def test_an_image_with_no_readable_text_is_still_searched_for_then_the_user_is_asked():
     f = Fake({"readable": False, "visible_text": [], "led_colors": [], "alarm_code": None})
     out = run_agent(f.graph(), "Que signifie AL-01 ?", USER, image=PHOTO)
-    assert out["final"].status == "needs_clarification" and "photo" in out["final"].clarification_question
-    assert f.queries == [] and out["llm_calls"] == 1
+    assert out["final"].status == "needs_clarification" and "lire de texte" in out["final"].clarification_question
+    assert len(f.queries) == 1 and out["llm_calls"] == 1  # retrieval ran; "unreadable" no longer stops before it
+    assert out["trace"][-3:] == ["retrieve", "photo_gate", "clarify"]
 
 
-def test_a_failed_photo_analysis_is_treated_as_unreadable_not_guessed():
+def test_a_failed_photo_analysis_is_a_note_and_nothing_is_guessed_from_the_photo():
     out = run_agent(Fake(analyze_error=ConnectionError("ollama down")).graph(), "Que signifie AL-01 ?", USER, image=PHOTO)
-    assert out["final"].status == "needs_clarification"
-    assert "ConnectionError" in out["observations"]["notes"]
+    assert out["final"].status == "needs_clarification"  # no text could be read from the picture
+    assert any("ConnectionError" in n for n in out["guard_notes"])
 
 
 def test_without_a_photo_the_vision_model_is_never_called():

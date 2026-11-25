@@ -17,6 +17,7 @@ from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.search import normalize
 
 from .guard import filter_evidence, filter_observations, filter_tickets
+from .photo_match import best_match, tokens
 from .state import AgentState
 
 LED_WORDS = re.compile(r"\b(voyants?|leds?|diodes?)\b")
@@ -71,6 +72,7 @@ class Deps:
     clock: Callable[[], float] = field(default=time.monotonic)
     judge: Callable[[AnswerOut, list[Evidence]], JudgeOut] | None = None  # None = structural check only
     fetch_tickets: Callable[[str, dict], list[dict]] | None = None  # (equipment_id, user_dict) -> tickets
+    ocr: Callable[[bytes], str] | None = None  # photo -> text printed on it
 
 
 def alarm_codes(text) -> set[str]:
@@ -82,7 +84,8 @@ def triage(question: str, observations: dict | None) -> dict | None:
     """Decide before any retrieval: escalate, ask for more, or go on. Safety first, then missing information."""
     obs = observations or {}
     q = normalize(question)
-    q_codes, o_codes = alarm_codes(question), alarm_codes(obs.get("alarm_code"))
+    seen = " ".join([str(obs.get("alarm_code") or ""), *(str(t) for t in obs.get("visible_text") or [])])
+    q_codes, o_codes = alarm_codes(question), alarm_codes(seen)  # everything read on the photo, OCR included
     codes = q_codes | o_codes  # the photo must never hide a code typed in the question, nor the reverse
     if codes & ESCALATE_CODES or ESCALATE_PHRASES.search(q):
         return {"kind": "escalate",
@@ -98,11 +101,6 @@ def triage(question: str, observations: dict | None) -> dict | None:
                            f"{', '.join(sorted(c.upper() for c in q_codes))}). Vérifiez le panneau avec un technicien "
                            "habilité. Voir la section « Arrêt et escalade » du manuel.",
                 "uncertainty": "Le code lu sur la photo ne correspond pas au code indiqué dans la question."}
-    if obs and obs.get("readable") is False:
-        return {"kind": "clarify",
-                "question": "La photo n'est pas exploitable (floue, trop sombre ou mal cadrée). Pouvez-vous en envoyer "
-                            "une plus nette du panneau, avec le code d'alarme visible ?",
-                "uncertainty": "La photo n'a pas pu être lue de façon fiable."}
     if LED_WORDS.search(q) and not codes:
         return {"kind": "clarify",
                 "question": "Pouvez-vous indiquer le code d'alarme affiché (par exemple AL-01), le modèle de "
@@ -129,16 +127,48 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             status="refused", answer="Accès refusé : aucun groupe d'accès n'est autorisé pour cet utilisateur.")}
 
     def analyze_image(state: AgentState):
-        """The photo is read by a model, so its observations are unverified; any failure counts as unreadable."""
-        update = {"trace": ["analyze_image"], "llm_calls": state["llm_calls"] + 1}
-        unreadable = {"readable": False, "notes": "analyse de la photo impossible"}
-        if out_of_budget(state):
-            return {**update, "llm_calls": state["llm_calls"], "observations": unreadable}
-        try:
-            obs = deps.analyze(state["image"])
-        except Exception as e:  # model, transport or schema failure: never guess from a photo we could not read
-            obs = {**unreadable, "notes": f"analyse de la photo impossible ({type(e).__name__})"}
-        return {**update, "observations": {**(state.get("observations") or {}), **obs}}
+        """Whatever the picture is, try to read it: OCR always (it needs no model), the vision model when there is one.
+        A failure of either is a note, never a stop: the picture is then looked for in the documents with what was read."""
+        update, notes, texts = {"trace": ["analyze_image"], "llm_calls": state["llm_calls"]}, [], []
+        obs = dict(state.get("observations") or {})
+        if deps.ocr:
+            try:
+                texts.append(deps.ocr(state["image"]))
+            except Exception as e:
+                notes.append(f"lecture OCR de la photo impossible ({type(e).__name__})")
+        if deps.analyze and not out_of_budget(state):
+            update["llm_calls"] += 1
+            try:
+                vlm = deps.analyze(state["image"])
+                obs.update(vlm)
+                texts += [t for t in vlm.get("visible_text") or [] if isinstance(t, str)]
+            except Exception as e:  # model, transport or schema failure
+                notes.append(f"analyse de la photo par le modèle impossible ({type(e).__name__})")
+        lines = dict.fromkeys(line.strip() for t in texts for line in (t or "").splitlines() if line.strip())
+        photo_text = "\n".join(lines)
+        if photo_text:
+            obs["visible_text"] = list(lines)[:20]
+            codes = alarm_codes(photo_text)
+            if not obs.get("alarm_code") and len(codes) == 1:
+                obs["alarm_code"] = next(iter(codes)).upper()
+        return {**update, "observations": obs, "photo_text": photo_text, "guard_notes": _notes(state, notes)}
+
+    def photo_gate(state: AgentState):
+        """Is the picture in the documents? If nothing retrieved contains it, say so and ask: it may come from another
+        document, or be only a fragment."""
+        text = state.get("photo_text") or ""
+        found, _ = best_match(text, state["evidence"], alarm_codes(text))
+        if found is not None:
+            return {"trace": ["photo_gate"], "observations": {**(state.get("observations") or {}), "matched_element": found.element_id}}
+        if not tokens(text):
+            return {"trace": ["photo_gate"], "triage": {"kind": "clarify", "question":
+                    "Je n'arrive pas à lire de texte sur cette image, donc je ne peux pas la retrouver dans les documents. "
+                    "Pouvez-vous préciser ce qu'elle montre (équipement, code d'alarme) ou en envoyer une plus complète ?",
+                    "uncertainty": "Aucun texte lisible sur l'image."}}
+        return {"trace": ["photo_gate"], "triage": {"kind": "clarify", "question":
+                "Je ne retrouve pas cette image dans les documents autorisés. Vient-elle d'un autre document, ou est-elle "
+                "incomplète ? Pouvez-vous indiquer d'où elle vient ou ce que vous cherchez ?",
+                "uncertainty": "L'image ne correspond à aucun passage ni schéma des documents autorisés."}}
 
     def gate(state: AgentState):
         return {"trace": ["gate"], "triage": triage(state["question"], state.get("observations"))}
@@ -156,9 +186,9 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def retrieve(state: AgentState):
         code = (state.get("observations") or {}).get("alarm_code")
-        query = f"{state['question']} {code}" if code else state["question"]  # the code read on the photo helps search
+        query = " ".join(x for x in (state["question"], code, (state.get("photo_text") or "")[:300]) if x)  # the photo's text is a query too
         kept, notes = filter_evidence(deps.retrieve(query, state["user"]["groups"]))
-        update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": notes}
+        update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": _notes(state, notes)}  # keeps what the photo step noted
         if notes and not kept:
             update["feedback"] = "toutes les sources récupérées contenaient des instructions suspectes"
         return update
@@ -259,7 +289,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     g = StateGraph(AgentState)
     nodes = [("authz", authz), ("refuse", refuse), ("analyze_image", analyze_image), ("gate", gate),
-             ("escalate", escalate), ("clarify", clarify), ("retrieve", retrieve),
+             ("escalate", escalate), ("clarify", clarify), ("retrieve", retrieve), ("photo_gate", photo_gate),
              ("synthesize", synthesize), ("verify", verify), ("retry", retry), ("respond", respond),
              ("abstain", abstain)]
     if deps.fetch_tickets is not None:
@@ -270,11 +300,12 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     g.add_conditional_edges("authz", after_authz)
     g.add_edge("analyze_image", "gate")
     g.add_conditional_edges("gate", after_gate)
+    nxt = "enrich_mcp" if deps.fetch_tickets is not None else "synthesize"
     if deps.fetch_tickets is not None:
-        g.add_conditional_edges("retrieve", lambda s: "enrich_mcp" if s["evidence"] else "abstain")
         g.add_edge("enrich_mcp", "synthesize")
-    else:
-        g.add_conditional_edges("retrieve", lambda s: "synthesize" if s["evidence"] else "abstain")
+    # with a picture, "nothing retrieved" is a question for the user (photo_gate), not an abstention
+    g.add_conditional_edges("retrieve", lambda s: "photo_gate" if s.get("image") else (nxt if s["evidence"] else "abstain"))
+    g.add_conditional_edges("photo_gate", lambda s: "clarify" if (s.get("triage") or {}).get("kind") == "clarify" else nxt)
     g.add_conditional_edges("synthesize", lambda s: failed_or_next(s, "verify"))
     g.add_conditional_edges("verify", lambda s: failed_or_next(s, "respond"))
     g.add_edge("retry", "synthesize")

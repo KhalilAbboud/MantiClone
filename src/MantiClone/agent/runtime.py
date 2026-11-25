@@ -16,6 +16,8 @@ from MantiClone.ingest.describe import DEFAULT_VLM_MODEL
 
 from MantiClone.retrieval.clip import text_encoder
 
+from MantiClone.ingest.ocr import tesseract_ocr
+
 from .deps import make_retrieve_fn
 from .timing import TimedClient
 from .graph import AgentConfig, Deps, build_graph
@@ -68,10 +70,15 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
         clip = os.environ.get("MAINTIDOC_CLIP", "0") == "1"
     if images is None:  # figures sent to the answer model: off until measured (MAINTIDOC_IMAGES=1), at most 2
         images = int(os.environ.get("MAINTIDOC_IMAGES", "0"))
-    images = max(0, min(images, 2))
+    images = 0 if backend == "groq" else max(0, min(images, 2))  # Groq's model has no vision: figures are not sent
     retrieve = make_retrieve_fn(conn, default_embedder(), clip_text=text_encoder()) if clip else make_retrieve_fn(conn, default_embedder())
-    deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images),
-                make_analyze_fn(client, model, load_prompt("visual_analysis_v1")),
+    try:  # a photo is read with OCR whatever the model: it needs only Tesseract
+        ocr_fn, _ = tesseract_ocr()
+    except (RuntimeError, ImportError):
+        ocr_fn = None
+    # Groq's model has no vision: the photo is then read by OCR alone
+    analyze = None if backend == "groq" else make_analyze_fn(client, model, load_prompt("visual_analysis_v1"))
+    deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images), analyze,
                 judge=make_judge_fn(client, model, load_prompt(f"evidence_check_{os.environ.get('JUDGE_PROMPT', 'v2')}")) if judge else None,
-                fetch_tickets=fetch_tickets)
+                fetch_tickets=fetch_tickets, ocr=ocr_fn)
     return build_graph(deps, AgentConfig(timeout_s=timeout_s)), prompt, model

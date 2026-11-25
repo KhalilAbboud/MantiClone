@@ -37,9 +37,9 @@ Ce document relie chaque étape de la feuille de route au code et aux mesures. U
 | Point | Réalité |
 |---|---|
 | Framework | LangGraph (`StateGraph`). LangChain n'est pas utilisé : le modèle est appelé par le client Ollama. |
-| Nœuds | authz, analyze_image, gate, retrieve, enrich_mcp, synthesize, verify, retry, respond, refuse, escalate, clarify, abstain. |
+| Nœuds | authz, analyze_image, gate, retrieve, photo_gate, enrich_mcp, synthesize, verify, retry, respond, refuse, escalate, clarify, abstain. |
 | Boucles et budgets | 6 appels au modèle, 1 reprise, 3 appels MCP, délai (60 s par défaut, 900 s sur ce portable ; vérifié entre les nœuds, pas pendant un appel au modèle). |
-| Clarification / escalade | Décidées par du code avant toute recherche : photo illisible, voyant sans code d'alarme, AL-03 (toutes graphies : AL-03, AL03, AL 03) et perte d'accès aux volumes, codes contradictoires entre photo et question. |
+| Clarification / escalade | Avant toute recherche, par du code : voyant sans code d'alarme, AL-03 (toutes graphies) et perte d'accès aux volumes, codes contradictoires entre photo (OCR et modèle de vision) et question. Après la recherche (`photo_gate`) : si l'image jointe ne se retrouve dans aucun élément récupéré (au moins la moitié de ses mots, ou son code d'alarme), l'utilisateur est interrogé : autre document, ou image incomplète. Une photo jugée illisible par le modèle ne bloque plus rien. |
 
 ## 4. MCP
 

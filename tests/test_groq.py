@@ -71,7 +71,7 @@ def test_the_default_backend_is_still_local_ollama(groq_env):
 def test_the_shim_forwards_model_messages_and_temperature_zero_and_answers_like_ollama():
     oai = FakeOpenAI("k", "u")
     msgs = [{"role": "user", "content": "q"}]
-    res = GroqCompat(oai).chat(model="m", messages=msgs, format={"type": "object"}, options={"num_ctx": 4096}, think=False)
+    res = GroqCompat(oai).chat(model="m", messages=msgs, options={"num_ctx": 4096}, think=False)  # no schema: a plain request
     assert oai.calls == [{"model": "m", "messages": msgs, "temperature": 0}]
     assert res.message.content == '{"status": "answered"}'
 
@@ -104,3 +104,84 @@ def test_build_agent_passes_the_backend_to_make_client(monkeypatch):
     runtime.build_agent(None)
     runtime.build_agent(None, backend="groq")
     assert seen == ["ollama", "groq"]
+
+
+# ---- structured output: JSON mode + the schema in the prompt ---------------------------------------------------------------------------------
+SCHEMA = {"type": "object", "properties": {"status": {"type": "string"}, "answer": {"type": "string"}}, "required": ["status"]}
+
+
+def test_a_schema_becomes_json_mode_and_is_written_into_the_system_message_without_touching_the_callers_list():
+    oai = FakeOpenAI("k", "u")
+    msgs = [{"role": "system", "content": "Règles."}, {"role": "user", "content": "Question ?"}]
+    GroqCompat(oai).chat(model="m", messages=msgs, format=SCHEMA)
+    call = oai.calls[0]
+    assert call["response_format"] == {"type": "json_object"} and call["temperature"] == 0
+    system, user = call["messages"]
+    assert system["content"].startswith("Règles.") and '"status"' in system["content"] and '"answer"' in system["content"]
+    assert "JSON" in system["content"] and user == {"role": "user", "content": "Question ?"}
+    assert msgs == [{"role": "system", "content": "Règles."}, {"role": "user", "content": "Question ?"}]  # not mutated
+
+
+def test_without_a_schema_the_request_is_plain():
+    oai = FakeOpenAI("k", "u")
+    msgs = [{"role": "user", "content": "q"}]
+    GroqCompat(oai).chat(model="m", messages=msgs)
+    assert "response_format" not in oai.calls[0] and oai.calls[0]["messages"] == msgs
+
+
+def test_a_schema_without_a_system_message_gets_one():
+    oai = FakeOpenAI("k", "u")
+    GroqCompat(oai).chat(model="m", messages=[{"role": "user", "content": "q"}], format=SCHEMA)
+    first, second = oai.calls[0]["messages"]
+    assert first["role"] == "system" and '"status"' in first["content"] and second["content"] == "q"
+
+
+def test_an_empty_reply_is_an_empty_string_not_none():
+    oai = FakeOpenAI("k", "u")
+    oai._create = lambda **kw: SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=None))])
+    oai.chat = SimpleNamespace(completions=SimpleNamespace(create=oai._create))
+    assert GroqCompat(oai).chat(model="m", messages=[]).message.content == ""
+
+
+def test_the_real_answer_schema_reaches_groq_with_its_field_names():
+    from MantiClone.generation.schema import AnswerOut
+    oai = FakeOpenAI("k", "u")
+    GroqCompat(oai).chat(model="m", messages=[{"role": "system", "content": "s"}], format=AnswerOut.model_json_schema())
+    text = oai.calls[0]["messages"][0]["content"]
+    for field in ("status", "answer", "citations", "uncertainties", "clarification_question"):
+        assert f'"{field}"' in text
+
+
+# ---- no pictures on Groq -----------------------------------------------------------------------------------------------------------------------
+def test_pictures_are_never_sent_to_groq_and_the_callers_messages_are_untouched():
+    oai = FakeOpenAI("k", "u")
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "q", "images": [b"png"]}]
+    GroqCompat(oai).chat(model="m", messages=msgs)
+    sent = oai.calls[0]["messages"]
+    assert sent == [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    assert msgs[1]["images"] == [b"png"]  # not mutated
+    GroqCompat(oai).chat(model="m", messages=msgs, format=SCHEMA)  # also with a schema
+    assert all("images" not in m for m in oai.calls[1]["messages"])
+
+
+@pytest.fixture
+def wiring(monkeypatch):
+    seen = []
+    monkeypatch.chdir(__import__("pathlib").Path(__file__).parent.parent)
+    monkeypatch.delenv("MAINTIDOC_IMAGES", raising=False)
+    monkeypatch.setattr(runtime, "make_client", lambda backend="ollama": (object(), "m"))
+    monkeypatch.setattr(runtime, "default_embedder", lambda: None)
+    monkeypatch.setattr(runtime, "make_retrieve_fn", lambda conn, emb, **kw: (lambda q, g: []))
+    monkeypatch.setattr(runtime, "make_fetch_tickets_fn", lambda: (lambda eq, user: []))
+    monkeypatch.setattr(runtime, "make_synthesize_fn", lambda client, model, prompt, images=0: seen.append(images) or (lambda *a: None))
+    return seen, monkeypatch
+
+
+def test_figure_images_are_switched_off_for_groq_whatever_was_asked(wiring):
+    seen, monkeypatch = wiring
+    runtime.build_agent(None, backend="groq", images=2)
+    monkeypatch.setenv("MAINTIDOC_IMAGES", "1")
+    runtime.build_agent(None, backend="groq")
+    runtime.build_agent(None, backend="ollama")
+    runtime.build_agent(None, backend="ollama", images=2)
+    assert seen == [0, 0, 1, 2]

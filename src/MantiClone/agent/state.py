@@ -10,6 +10,7 @@ class AgentState(TypedDict, total=False):
     user: dict  # {"id": str, "groups": list[str]}
     image: bytes | None  # the technician's photo
     observations: dict | None  # what the photo shows, unverified; e.g. {"alarm_code": "AL-01"}
+    photo_text: str  # text read on the photo (OCR and, when a vision model is available, its transcription)
     deadline: float
     llm_calls: int
     retries: int

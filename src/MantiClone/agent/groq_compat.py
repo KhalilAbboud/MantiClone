@@ -1,7 +1,10 @@
 """Thin shim: makes openai.OpenAI look like ollama.Client for the one call site the graph uses (.chat()).
-Only temperature=0 is forwarded; format/options/stream are ignored (not supported by Groq the same way).
+Only temperature=0 is forwarded; options/stream are ignored. Ollama's `format` (a JSON schema it enforces) becomes JSON
+mode plus the schema written into the system message: JSON mode alone guarantees valid JSON, not the field names.
 """
 from __future__ import annotations
+
+import json
 
 
 class _Msg:
@@ -21,9 +24,22 @@ class GroqCompat:
         self._c = oai_client
 
     def chat(self, model: str, messages: list[dict], format=None, options=None, **_) -> _ChatResp:
-        resp = self._c.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=0,
-        )
-        return _ChatResp(resp.choices[0].message.content)
+        kwargs = {}
+        messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]  # no vision here: never sent
+        if isinstance(format, dict):
+            kwargs["response_format"] = {"type": "json_object"}
+            messages = _with_schema(messages, format)
+        resp = self._c.chat.completions.create(model=model, messages=messages, temperature=0, **kwargs)
+        return _ChatResp(resp.choices[0].message.content or "")  # a reasoning model can return nothing
+
+
+def _with_schema(messages: list[dict], schema: dict) -> list[dict]:
+    """A copy of the messages whose system message also states the JSON schema (the caller's list is left alone)."""
+    note = ("\n\nRéponds uniquement par un objet JSON valide conforme à ce schéma JSON, sans texte autour :\n"
+            + json.dumps(schema, ensure_ascii=False))
+    out = [dict(m) for m in messages]
+    for m in out:
+        if m.get("role") == "system":
+            m["content"] = f"{m['content']}{note}"
+            return out
+    return [{"role": "system", "content": note.strip()}, *out]
