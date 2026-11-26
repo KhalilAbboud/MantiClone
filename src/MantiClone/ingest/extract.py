@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import statistics
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,7 +12,11 @@ import pymupdf
 
 ID_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]{2,})*-\d{2,3}\b")  # AL-01, FIG-02, DIAG-FC-01, INC-104
 ROW_ID_RE = re.compile(r"^(AL-\d{2}|INC-\d{3})$")  # table rows that get a meaningful element_id
-CAPTION_RE = re.compile(r"^(FIG-\d{2}) :")
+CAPTION_RE = re.compile(r"^(?:(FIG-\d{2}) :|FIGURE\s+(\d+)\b)")  # "FIG-02 : ..." (SAN manual) or "FIGURE 2 Front view"
+FIGURE_REF_RE = re.compile(r"\bFIGURE\s+(\d+)\b", re.I)  # "see FIGURE 3" links to FIG-03
+DOTS_RE = re.compile(r"\.{5,}")  # table-of-contents leaders
+PUBLICATION_RE = re.compile(r"\b\d{2}-\d{7}-\d{2}\b")  # e.g. 53-1005193-04
+MIN_IMAGE_PX, MIN_IMAGE_PT = 60, 40  # smaller pictures are icons, not figures
 FOOTER_RE = re.compile(r"\|.*\bPage \d+\s*$")
 EVAL_TABLE_HEADER = "sourceattendue"  # the Q01-Q12 table is the eval set: never index it
 
@@ -32,17 +37,42 @@ def clean(s: str) -> str:
     return " ".join(s.split())
 
 
+def caption_id(m: re.Match) -> str:
+    return m.group(1) or f"FIG-{int(m.group(2)):02d}"
+
+
 def find_links(text: str, own_ids: set[str]) -> list[str]:
-    return sorted(set(ID_RE.findall(text)) - own_ids)
+    refs = {f"FIG-{int(n):02d}" for n in FIGURE_REF_RE.findall(text)}
+    return sorted((set(ID_RE.findall(text)) | refs) - own_ids)
 
 
-def doc_info(doc: pymupdf.Document) -> tuple[str, str]:
+def doc_info(doc: pymupdf.Document, fallback_name: str | None = None) -> tuple[str, str]:
+    """(document_id, revision): "SAN-MAN-001" + "Revision 1.1" on page 1, else (when a file name is given) the file name
+    and the publication number printed on the first pages, else revision "1"."""
     first = doc[0].get_text()
     doc_id = re.search(r"\b[A-Z]{2,}-[A-Z]{2,}-\d{3}\b", first)
     rev = re.search(r"Revision\s+(\d+\.\d+)", first)
-    if not (doc_id and rev):
+    if doc_id and rev:
+        return doc_id.group(0), rev.group(1)
+    if fallback_name is None:
         raise ValueError("document_id / revision not found on page 1")
-    return doc_id.group(0), rev.group(1)
+    pub = PUBLICATION_RE.search(" ".join(doc[i].get_text() for i in range(min(3, len(doc)))))
+    return re.sub(r"[^A-Za-z0-9]+", "-", fallback_name).strip("-").upper(), pub.group(0) if pub else "1"
+
+
+def fold(text: str) -> str:
+    return re.sub(r"\d+", "#", clean(text).lower())
+
+
+def repeated_lines(doc: pymupdf.Document) -> set[str]:
+    """Running headers and footers: a line (digits folded) among the first or last two of at least half of the pages."""
+    if len(doc) < 4:
+        return set()
+    counts: Counter = Counter()
+    for page in doc:
+        lines = [fold(x) for x in page.get_text().splitlines() if x.strip()]
+        counts.update(set(lines[:2] + lines[-2:]))
+    return {k for k, v in counts.items() if k and v >= max(3, len(doc) / 2)}
 
 
 def text_blocks(page: pymupdf.Page, table_boxes: list[pymupdf.Rect]):
@@ -67,7 +97,9 @@ def text_blocks(page: pymupdf.Page, table_boxes: list[pymupdf.Rect]):
 
 def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"):
     doc = pymupdf.open(path)
-    document_id, revision = doc_info(doc)
+    document_id, revision = doc_info(doc, Path(path).stem)
+    # a block made only of words that run in the headers/footers ("53-1005193-04 7" next to the page number) is one too
+    running = {w for line in repeated_lines(doc) for w in line.split()}
     fig_dir = Path(fig_dir)
     fig_dir.mkdir(parents=True, exist_ok=True)
     elements: list[Element] = []
@@ -76,7 +108,8 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
         p = page.number + 1
         tables = page.find_tables().tables
         boxes = [pymupdf.Rect(t.bbox) for t in tables]
-        blocks = [b for b in text_blocks(page, boxes) if not FOOTER_RE.search(b[1])]
+        blocks = [b for b in text_blocks(page, boxes)
+                  if not (FOOTER_RE.search(b[1]) or DOTS_RE.search(b[1]) or all(w in running for w in fold(b[1]).split()))]
         heads = [(r, t) for r, t, h in blocks if h]
 
         # --- table rows (cell text re-read by clip so spaces are kept)
@@ -94,14 +127,14 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
                 heading = max(above, key=lambda h: h[0].y1)[1] if above else None
                 elements.append(Element(eid, p, "table_row", text,
                                         links=find_links(text, {eid, document_id}),
-                                        meta={"header": rows[0], "table": ti, "heading": heading}))
+                                        meta={"header": [c for c in rows[0] if c], "table": ti, "heading": heading}))
 
         # --- captions, text chunks
         captions, chunks = [], []
         for rect, text, heading in blocks:
             cap = captions[-1] if captions else None
             if m := CAPTION_RE.match(text):
-                captions.append([m.group(1), rect, text])
+                captions.append([caption_id(m), rect, text])
             elif (cap and not heading and -2 <= rect.y0 - cap[1].y1 <= 6
                   and abs(rect.x0 - cap[1].x0) < 5):  # wrapped caption line
                 cap[1] = cap[1] | rect
@@ -121,19 +154,44 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
             elements.append(Element(eid, p, "text", text, links=find_links(text, {eid, document_id}),
                                     meta={"heading": head}))
 
-        # --- figures: an image counts only if a FIG caption sits right below it
+        # --- figures: an image counts only if a figure caption sits within 40 pt above or below it; of several
+        # pictures under one caption the largest is kept; small ones are icons
+        best: dict[str, tuple[int, str, dict]] = {}
         for img in page.get_images(full=True):
+            info = None
             for r in page.get_image_rects(img[0]):
-                below = [(c[1].y0 - r.y1, c) for c in captions if 0 <= c[1].y0 - r.y1 + 5 and c[1].y0 - r.y1 <= 40]
-                if not below:
+                if r.width < MIN_IMAGE_PT or r.height < MIN_IMAGE_PT:
                     continue
-                _, (fig_id, _, cap) = min(below, key=lambda x: x[0])
-                info = doc.extract_image(img[0])
-                out = fig_dir / f"{fig_id}.{info['ext']}"
-                out.write_bytes(info["image"])
-                elements.append(Element(fig_id, p, "figure", cap, figure_id=fig_id, image_path=str(out),
-                                        links=find_links(cap, {fig_id, document_id}),
-                                        meta={"width": info["width"], "height": info["height"]}))
+                near = []
+                for c in captions:
+                    below, above = c[1].y0 - r.y1, r.y0 - c[1].y1
+                    gap = below if -5 <= below <= 40 else above if -5 <= above <= 40 else None
+                    if gap is not None:
+                        near.append((abs(gap), c))
+                if not near:
+                    continue
+                _, (fig_id, _, cap) = min(near, key=lambda x: x[0])
+                info = info or doc.extract_image(img[0])
+                px = info["width"] * info["height"]
+                if min(info["width"], info["height"]) >= MIN_IMAGE_PX and (fig_id not in best or px > best[fig_id][0]):
+                    best[fig_id] = (px, cap, info)
+        taken = {e.element_id for e in elements}
+        for fig_id, (_, cap, info) in best.items():
+            uid, k = fig_id, 1
+            while uid in taken:  # the same number again later in the document
+                uid, k = f"{fig_id}{chr(97 + k)}", k + 1
+            taken.add(uid)
+            out = fig_dir / f"{uid}.{info['ext']}"
+            out.write_bytes(info["image"])
+            elements.append(Element(uid, p, "figure", cap, figure_id=uid, image_path=str(out),
+                                    links=find_links(cap, {uid, document_id}),
+                                    meta={"width": info["width"], "height": info["height"]}))
+        # a caption with no usable picture (a vector drawing, an icon only) is still text worth finding
+        for n, (fig_id, _, cap) in enumerate(captions, 1):
+            if fig_id not in best:
+                eid = f"p{p}-c{n}"
+                elements.append(Element(eid, p, "text", cap, links=find_links(cap, {eid, document_id}),
+                                        meta={"heading": None, "caption_without_picture": fig_id}))
     ids = [e.element_id for e in elements]
     dup = {i for i in ids if ids.count(i) > 1}
     if dup:
@@ -141,10 +199,23 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
     return document_id, revision, elements
 
 
+def summary(document_id: str, revision: str, elements: list[Element]) -> str:
+    """One screen: what was extracted and how big the chunks are (the embedder reads about 2000 characters)."""
+    lens = sorted(len(e.text) for e in elements if e.modality == "text") or [0]
+    kinds = Counter(e.modality for e in elements)
+    pick = lambda kind, n: [e for e in elements if e.modality == kind][:: max(1, kinds[kind] // n)][:n]
+    out = [f"document_id={document_id} revision={revision} elements={len(elements)} " + " ".join(f"{k}={v}" for k, v in kinds.items()),
+           f"text chunk length: median {lens[len(lens) // 2]}, p90 {lens[int(len(lens) * 0.9)]}, max {lens[-1]}, "
+           f"over 1500 chars: {sum(x > 1500 for x in lens)}",
+           "figures: " + ", ".join(f"{e.element_id}(p{e.page})" for e in elements if e.modality == "figure")]
+    for kind in ("text", "table_row"):
+        out += [f"  {kind} p{e.page} {e.element_id}: {e.text[:90]!r}" for e in pick(kind, 6)]
+    return "\n".join(out)
+
+
 if __name__ == "__main__":
     doc_id, rev, els = extract_pdf(sys.argv[1])
-    print(f"document_id={doc_id} revision={rev} elements={len(els)}")
-    for e in els:
-        print(f"p{e.page} {e.modality:<9} {e.element_id:<12} links={e.links} | {e.text[:70]!r}")
-    for kind in ("text", "table_row", "figure"):
-        print(kind, sum(e.modality == kind for e in els))
+    if "--all" in sys.argv:
+        for e in els:
+            print(f"p{e.page} {e.modality:<9} {e.element_id:<12} links={e.links} | {e.text[:70]!r}")
+    print(summary(doc_id, rev, els))
