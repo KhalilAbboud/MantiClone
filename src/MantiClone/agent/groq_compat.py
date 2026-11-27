@@ -13,8 +13,20 @@ class _Msg:
 
 
 class _ChatResp:
-    __slots__ = ("message",)
-    def __init__(self, content: str): self.message = _Msg(content)
+    """Shaped like ollama's reply, plus what Groq reports about how the generation ended."""
+    __slots__ = ("message", "finish_reason", "usage")
+
+    def __init__(self, content: str, finish_reason: str | None = None, usage: dict | None = None):
+        self.message, self.finish_reason, self.usage = _Msg(content), finish_reason, usage
+
+
+def _usage(resp) -> dict | None:
+    u = getattr(resp, "usage", None)
+    if u is None:
+        return None
+    details = getattr(u, "completion_tokens_details", None)
+    return {"prompt_tokens": getattr(u, "prompt_tokens", None), "completion_tokens": getattr(u, "completion_tokens", None),
+            "reasoning_tokens": getattr(details, "reasoning_tokens", None) if details is not None else None}
 
 
 class GroqCompat:
@@ -30,7 +42,8 @@ class GroqCompat:
             kwargs["response_format"] = {"type": "json_object"}
             messages = _with_schema(messages, format)
         resp = self._c.chat.completions.create(model=model, messages=messages, temperature=0, **kwargs)
-        return _ChatResp(resp.choices[0].message.content or "")  # a reasoning model can return nothing
+        choice = resp.choices[0]  # "length" in finish_reason means the answer was cut off
+        return _ChatResp(choice.message.content or "", getattr(choice, "finish_reason", None), _usage(resp))  # may be empty
 
 
 def _with_schema(messages: list[dict], schema: dict) -> list[dict]:

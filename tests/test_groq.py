@@ -50,7 +50,7 @@ def test_the_groq_model_can_be_changed_in_the_environment(groq_env):
 def test_a_missing_key_is_refused_before_any_request(groq_env, key):
     if key is not None:
         groq_env.setenv("GROQ_API_KEY", key)
-    with pytest.raises(EnvironmentError, match="GROQ_API_KEY"):
+    with pytest.raises(runtime.ConfigError, match="GROQ_API_KEY n'est pas défini"):
         runtime.make_client("groq")
     assert FakeOpenAI.created == []
 
@@ -58,8 +58,12 @@ def test_a_missing_key_is_refused_before_any_request(groq_env, key):
 def test_a_missing_openai_package_says_what_to_install(groq_env):
     groq_env.setitem(sys.modules, "openai", None)  # makes `from openai import OpenAI` raise ImportError
     groq_env.setenv("GROQ_API_KEY", "k")
-    with pytest.raises(ImportError, match="uv add openai"):
+    with pytest.raises(runtime.ConfigError, match="uv add openai"):
         runtime.make_client("groq")
+
+
+def test_a_setup_error_is_still_an_os_error_for_existing_handlers():
+    assert issubclass(runtime.ConfigError, EnvironmentError)
 
 
 def test_the_default_backend_is_still_local_ollama(groq_env):
@@ -185,3 +189,18 @@ def test_figure_images_are_switched_off_for_groq_whatever_was_asked(wiring):
     runtime.build_agent(None, backend="ollama")
     runtime.build_agent(None, backend="ollama", images=2)
     assert seen == [0, 0, 1, 2]
+
+
+# ---- how the generation ended ------------------------------------------------------------------------------------------------------------------
+def test_the_finish_reason_and_token_usage_are_exposed_like_ollamas_counters():
+    oai = FakeOpenAI("k", "u")
+    usage = SimpleNamespace(prompt_tokens=900, completion_tokens=400, completion_tokens_details=SimpleNamespace(reasoning_tokens=350))
+    oai._create = lambda **kw: SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="{}"), finish_reason="length")], usage=usage)
+    oai.chat = SimpleNamespace(completions=SimpleNamespace(create=oai._create))
+    res = GroqCompat(oai).chat(model="m", messages=[])
+    assert res.finish_reason == "length" and res.usage == {"prompt_tokens": 900, "completion_tokens": 400, "reasoning_tokens": 350}
+
+
+def test_a_reply_without_those_fields_still_works():
+    res = GroqCompat(FakeOpenAI("k", "u")).chat(model="m", messages=[])
+    assert res.finish_reason is None and res.usage is None and res.message.content == '{"status": "answered"}'
