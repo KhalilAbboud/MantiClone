@@ -10,6 +10,7 @@ from MantiClone.agent.app_support import (DEMO_PHOTOS, Job, approve_ticket, cont
                                           fetch_element, run_request)
 from MantiClone.agent.audit import AuditLog
 from MantiClone.agent.login import LoginError, UserStore
+from MantiClone.agent.runtime import ConfigError
 from MantiClone.agent.timing import totals
 from MantiClone.ingest.load import connect
 
@@ -55,6 +56,7 @@ if job is not None and not job.done:
 if job is not None:  # finished: keep the result, forget the thread
     ss.job, ss.result = None, job.result
     ss.error = type(job.error).__name__ if job.error else None
+    ss.error_detail = str(job.error) if isinstance(job.error, ConfigError) else None  # only our own setup messages
     if job.error:
         audit.log_event("run_failed", user, error=ss.error)
 
@@ -66,14 +68,14 @@ with st.form("ask"):
     go = st.form_submit_button("Lancer")
 if go and question.strip():
     image = upload.getvalue() if upload else demo_photo(demo)
-    for key in ("result", "error", "draft", "draft_sha", "ticket"):
+    for key in ("result", "error", "error_detail", "draft", "draft_sha", "ticket"):
         ss.pop(key, None)
     ss.job = Job(lambda: run_request(question.strip(), user, audit, image=image,
                                      equipment_id=equipment.strip() or None, backend=backend))
     st.rerun()
 
 if ss.get("error"):
-    st.error(f"Erreur : {ss.error}")
+    st.error(f"Configuration : {ss.error_detail}" if ss.get("error_detail") else f"Erreur : {ss.error}")
 res = ss.get("result")
 if res:
     out, final = res["out"], res["out"]["final"]

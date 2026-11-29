@@ -43,17 +43,21 @@ def load_prompt(name: str) -> dict:
     return yaml.safe_load(Path(f"prompts/{name}.yaml").read_text(encoding="utf-8"))
 
 
+class ConfigError(EnvironmentError):
+    """A setup problem whose message is written for the user: the page shows it (other errors show their type only)."""
+
+
 def make_client(backend: str = "ollama"):
     load_dotenv()
     if backend == "groq":
         try:
             from openai import OpenAI as _OAI
         except ImportError as e:
-            raise ImportError("Install openai: uv add openai") from e
+            raise ConfigError("openai n'est pas installé : uv add openai (ou reconstruire l'image Docker)") from e
         from .groq_compat import GroqCompat
         key = os.environ.get("GROQ_API_KEY", "")
         if not key:
-            raise EnvironmentError("GROQ_API_KEY not set in .env")
+            raise ConfigError("GROQ_API_KEY n'est pas défini dans .env")
         model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
         return GroqCompat(_OAI(api_key=key, base_url="https://api.groq.com/openai/v1")), model
     return TimedClient(Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1800)), \

@@ -192,3 +192,20 @@ def test_the_backend_selector_defaults_to_ollama_and_its_choice_reaches_the_run(
     box(at).select("groq").run()  # the widgets are rebuilt after every run: look the selector up again
     ask(at)
     assert seen["backend"] == "groq"
+
+
+def test_a_setup_error_shows_its_message_while_other_errors_show_only_their_type(env):
+    from MantiClone.agent.runtime import ConfigError
+
+    def broken(*a, **k):
+        raise ConfigError("GROQ_API_KEY n'est pas défini dans .env")
+
+    env.monkeypatch.setattr(app_support, "run_request", broken)
+    at = ask(login())
+    assert at.error[0].value == "Configuration : GROQ_API_KEY n'est pas défini dans .env"
+    log = env.audit_path.read_text(encoding="utf-8")
+    assert "ConfigError" in log and "GROQ_API_KEY" not in log  # the audit keeps the type only
+
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result())  # fixed: the message must go away
+    at = ask(at)
+    assert not at.error and at.success[0].value == "Réponse sourcée"
