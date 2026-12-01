@@ -7,7 +7,7 @@ import yaml
 from pydantic import ValidationError
 
 from MantiClone.agent.graph import Deps, build_graph, run_agent
-from MantiClone.generation.schema import AnswerOut
+from MantiClone.generation.schema import AnswerOut, answer_schema
 from MantiClone.generation.synthesize import MAX_SOURCE_CHARS, build_messages, make_synthesize_fn
 from MantiClone.retrieval.evidence import Evidence
 
@@ -78,7 +78,7 @@ def test_model_is_called_with_the_answer_schema_and_zero_temperature():
     out = make_synthesize_fn(client, "m", PROMPT)("Que signifie AL-01 ?", [ev()], None, None)
     assert isinstance(out, AnswerOut) and out.citations[0].element_id == "AL-01"
     call = client.calls[0]
-    assert call["format"] == AnswerOut.model_json_schema() and call["options"]["temperature"] == 0
+    assert call["format"] == answer_schema() and call["options"]["temperature"] == 0
     json.dumps(call["format"])  # must be serialisable for Ollama
 
 

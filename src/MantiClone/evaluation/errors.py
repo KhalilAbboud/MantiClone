@@ -6,12 +6,14 @@ import json
 from collections import Counter
 from pathlib import Path
 
-PRIORITY = ["unsupported_answer", "false_negative", "wrong_status", "content_error", "citation_invalid",
+PRIORITY = ["technical_failure", "unsupported_answer", "false_negative", "wrong_status", "content_error", "citation_invalid",
             "citation_miss", "citation_budget", "other"]
 
 
 def problem_label(problem: str, status: str) -> str:
     if problem.startswith("status "):
+        if status == "failed":
+            return "technical_failure"  # the pipeline broke: neither a wrong abstention nor a wrong answer
         wants_answer = problem.split("expected one of ", 1)[-1].startswith("['answered'")
         if status in ("insufficient_evidence", "needs_clarification") and wants_answer:
             return "false_negative"  # abstained although the manual answers

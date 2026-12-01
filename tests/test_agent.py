@@ -85,7 +85,7 @@ def test_invented_citation_gets_one_retry_with_feedback():
 def test_second_failure_abstains():
     f = Fake([answered(cite("AL-09")), answered(cite("AL-08"))])
     out = run_agent(f.graph(), "Quel est le sens de AL-01 ?", USER)
-    assert out["final"].status == "insufficient_evidence" and out["llm_calls"] == 2
+    assert out["final"].status == "failed" and out["llm_calls"] == 2
     assert "AL-08" in out["final"].uncertainties[0]
 
 
@@ -98,7 +98,7 @@ def test_schema_violation_from_the_model_is_handled_like_a_bad_draft():
 def test_call_budget_stops_the_retry():
     f = Fake([answered(cite("AL-09")), answered(cite())])
     out = run_agent(f.graph(max_llm_calls=1), "Quel est le sens de AL-01 ?", USER)
-    assert out["final"].status == "insufficient_evidence" and out["llm_calls"] == 1 and len(f.synth_calls) == 1
+    assert out["final"].status == "failed" and out["llm_calls"] == 1 and len(f.synth_calls) == 1
 
 
 def test_timeout_abstains_without_calling_the_model():
@@ -111,7 +111,7 @@ def test_timeout_abstains_without_calling_the_model():
 
     f.retrieve = slow_retrieve
     out = run_agent(f.graph(timeout_s=60), "Quel est le sens de AL-01 ?", USER)
-    assert out["final"].status == "insufficient_evidence" and f.synth_calls == []
+    assert out["final"].status == "failed" and f.synth_calls == []
     assert "délai" in out["final"].uncertainties[0]
 
 

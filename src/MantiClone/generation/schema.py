@@ -50,7 +50,7 @@ class AnswerOut(BaseModel):
     uncertainties: list[str] = []
     clarification_question: str | None = None
     proposed_ticket: ProposedTicket | None = None
-    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused", "escalate"]
+    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused", "escalate", "failed"]  # "failed": set by the pipeline only
 
     @model_validator(mode="after")
     def _consistent(self):
@@ -59,3 +59,11 @@ class AnswerOut(BaseModel):
         if self.status == "needs_clarification" and not self.clarification_question:
             raise ValueError("needs_clarification requires a clarification_question")
         return self
+
+
+def answer_schema() -> dict:
+    """The schema sent to the model: "failed" is a pipeline status (technical failure), never a model choice."""
+    schema = AnswerOut.model_json_schema()
+    status = schema["properties"]["status"]
+    status["enum"] = [s for s in status["enum"] if s != "failed"]
+    return schema

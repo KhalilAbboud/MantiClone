@@ -50,10 +50,10 @@ def test_sources_dropped_by_the_context_budget_are_named():
 def test_a_truncated_output_is_a_technical_failure_not_missing_evidence():
     cut = '{"status": "answered", "answer": "Avant de'
     text = trace([ev("A-1")], Client(cut, finish_reason="length"))
-    assert "final status: insufficient_evidence" in text and "model calls: 2" in text  # one retry
+    assert "final status: failed" in text and "model calls: 1" in text  # truncation is not retried
     assert "finish_reason=length" in text and "parse: INVALID" in text
     assert "the generation budget is too small" in text
-    assert "TECHNICAL FAILURE (unusable model output) is reported to the user as insufficient_evidence" in text
+    assert "TECHNICAL FAILURE: reported to the user as status 'failed'" in text
 
 
 def test_invalid_json_without_a_length_flag_is_still_flagged():
@@ -97,7 +97,7 @@ def test_a_retry_that_fixed_a_bad_output_is_reported_without_blaming_the_evidenc
     text = trace([ev("A-1")], Sequence("pas du json", GOOD))
     assert "final status: answered | model calls: 2 | retries: 1" in text
     assert "a first model output was unusable and the retry produced the final answer" in text
-    assert "reported to the user as insufficient_evidence" not in text
+    assert "TECHNICAL FAILURE" not in text
 
 
 def test_a_second_trace_with_the_same_tap_shows_only_its_own_calls():

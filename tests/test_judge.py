@@ -153,7 +153,7 @@ def test_when_blocking_is_requested_an_unsupported_claim_triggers_one_retry_with
 def test_two_rejections_abstain():
     f = Fake([draft("AL-01"), draft("AL-01")], [verdict(**{"AL-01": False})] * 2)
     out = f.run()
-    assert out["final"].status == "insufficient_evidence" and out["llm_calls"] == 4
+    assert out["final"].status == "failed" and out["llm_calls"] == 4
     assert "aucune source" in out["final"].uncertainties[0]
 
 
@@ -161,12 +161,12 @@ def test_a_judge_failure_abstains_at_once_without_retrying_the_answer():
     msg = "sortie du juge invalide : done_reason=length, 410 caractères"
     f = Fake([draft("AL-01"), draft("AL-01")], [JudgeFailed(msg)])
     out = f.run()
-    assert out["final"].status == "insufficient_evidence" and out["llm_calls"] == 2  # answer + the broken judge
+    assert out["final"].status == "failed" and out["llm_calls"] == 2  # answer + the broken judge
     assert "done_reason=length" in out["final"].uncertainties[0]  # the reason is visible, not hidden
     assert len(f.synth_feedback) == 1  # the answer was NOT regenerated: that cannot repair a broken judge
     f2 = Fake([draft("AL-01")], [ConnectionError("down")])
     out2 = f2.run()
-    assert out2["final"].status == "insufficient_evidence" and "ConnectionError" in out2["final"].uncertainties[0]
+    assert out2["final"].status == "failed" and "ConnectionError" in out2["final"].uncertainties[0]
 
 
 def test_the_judge_is_skipped_when_there_is_nothing_to_judge():
@@ -174,13 +174,13 @@ def test_the_judge_is_skipped_when_there_is_nothing_to_judge():
     f = Fake([ask], [])
     assert f.run()["final"].status == "needs_clarification" and f.judge_inputs == []
     f = Fake([draft("AL-09"), draft("AL-09")], [])  # invented citations are rejected structurally, before the judge
-    assert f.run()["final"].status == "insufficient_evidence" and f.judge_inputs == []
+    assert f.run()["final"].status == "failed" and f.judge_inputs == []
 
 
 def test_no_budget_left_to_judge_means_no_unchecked_answer():
     f = Fake([draft("AL-01")], [verdict(**{"AL-01": True})])
     out = f.run(max_llm_calls=1)
-    assert out["final"].status == "insufficient_evidence" and f.judge_inputs == []
+    assert out["final"].status == "failed" and f.judge_inputs == []
 
 
 def test_without_a_judge_only_the_structural_check_runs():

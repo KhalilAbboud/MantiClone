@@ -117,7 +117,7 @@ def test_context_overflow_abstains_without_burning_a_retry():
 
     out = run_agent(build_graph(Deps(lambda q, g: [ev("AL-01")], synth), AgentConfig()), "Que signifie MPIO ?", USER)
     assert len(calls) == 1 and "retry" not in out["trace"]
-    assert out["final"].status == "insufficient_evidence" and "contexte saturé" in out["final"].uncertainties[0]
+    assert out["final"].status == "failed" and "contexte saturé" in out["final"].uncertainties[0]
 
 
 # ---- citations to sources the model never saw ------------------------------------------------------------------
@@ -127,4 +127,4 @@ def test_a_citation_to_a_source_cut_from_the_prompt_is_invalid():
     draft = AnswerOut(status="answered", answer="fait", citations=[Citation(
         document_id="SAN-MAN-001", page=5, element_id="HIDDEN")])
     out = run_agent(build_graph(Deps(lambda q, g: big, lambda *a: draft), AgentConfig()), "Question ?", USER)
-    assert out["final"].status == "insufficient_evidence"  # invalid twice -> abstain
+    assert out["final"].status == "failed"  # invalid twice -> abstain

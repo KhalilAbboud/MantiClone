@@ -73,9 +73,9 @@ def render(trace: dict) -> str:
         notes.append(f"{len(cut)} of {len(evidence)} retrieved sources never reached the model ({', '.join(e.element_id for e in cut)})")
     if any((getattr(c['res'], 'finish_reason', None) or getattr(c['res'], 'done_reason', None)) == "length" for c in calls):
         notes.append("an output was cut off (finish_reason=length): the generation budget is too small")
-    if technical and final.status == "insufficient_evidence":
-        notes.append("TECHNICAL FAILURE (unusable model output) is reported to the user as insufficient_evidence")
-    if technical and final.status != "insufficient_evidence":
+    if final.status == "failed":
+        notes.append("TECHNICAL FAILURE: reported to the user as status 'failed' (not as missing evidence)")
+    elif technical:
         notes.append("a first model output was unusable and the retry produced the final answer")
     if final.status == "answered" and cut:
         notes.append("the answer was written without part of the evidence it was meant to use")

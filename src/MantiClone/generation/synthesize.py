@@ -5,7 +5,7 @@ import json
 
 from MantiClone.retrieval.evidence import Evidence
 
-from .schema import AnswerOut
+from .schema import AnswerOut, answer_schema
 
 NUM_CTX, NUM_PREDICT = 4096, 700
 FIGURE_MAX_SIDE = 640  # px. Shrinking does not save tokens with Qwen3-VL on Ollama (>= ~1000 per image, measured 640 and 384 px)
@@ -14,6 +14,10 @@ MAX_SOURCE_CHARS = 6000  # prompt + examples + sources + answer must fit num_ctx
 
 class PromptTooLong(Exception):
     """The prompt filled the context window: the server may have cut the start of it (the rules). Not retryable."""
+
+
+class OutputTruncated(Exception):
+    """The model hit its output limit (finish_reason/done_reason == "length"): the JSON is cut. A technical failure."""
 
 
 def _safe(text: str) -> str:
@@ -109,7 +113,7 @@ def build_messages(prompt: dict, question: str, evidence: list[Evidence], observ
 
 
 def make_synthesize_fn(client, model: str, prompt: dict, images: int = 0):
-    schema = AnswerOut.model_json_schema()
+    schema = answer_schema()
 
     def synthesize(question, evidence, observations, feedback) -> AnswerOut:
         figures = figure_images(evidence, images) if images else None
@@ -118,6 +122,12 @@ def make_synthesize_fn(client, model: str, prompt: dict, images: int = 0):
         used = getattr(res, "prompt_eval_count", None)  # a cached prefix may be left out of this count: lower bound
         if isinstance(used, int) and used + NUM_PREDICT > NUM_CTX:
             raise PromptTooLong(f"prompt de {used} tokens pour un contexte de {NUM_CTX}")
-        return AnswerOut.model_validate_json(res.message.content or "")  # invalid JSON/schema -> ValidationError
+        reason = getattr(res, "finish_reason", None) or getattr(res, "done_reason", None)
+        if reason == "length":
+            raise OutputTruncated(f"sortie tronquée (limite de tokens atteinte, {len(res.message.content or '')} caractères)")
+        out = AnswerOut.model_validate_json(res.message.content or "")  # invalid JSON/schema -> ValidationError
+        if out.status == "failed":  # reserved for the pipeline: treated like any other broken answer
+            raise ValueError("status 'failed' is reserved for the pipeline")
+        return out
 
     return synthesize

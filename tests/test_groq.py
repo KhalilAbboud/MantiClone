@@ -12,7 +12,7 @@ from MantiClone.agent.timing import TimedClient
 class FakeOpenAI:
     created = []
 
-    def __init__(self, api_key, base_url):
+    def __init__(self, api_key, base_url, **kw):
         self.api_key, self.base_url, self.calls = api_key, base_url, []
         FakeOpenAI.created.append(self)
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
@@ -76,7 +76,7 @@ def test_the_shim_forwards_model_messages_and_temperature_zero_and_answers_like_
     oai = FakeOpenAI("k", "u")
     msgs = [{"role": "user", "content": "q"}]
     res = GroqCompat(oai).chat(model="m", messages=msgs, options={"num_ctx": 4096}, think=False)  # no schema: a plain request
-    assert oai.calls == [{"model": "m", "messages": msgs, "temperature": 0}]
+    assert oai.calls == [{"model": "m", "messages": msgs, "temperature": 0, "max_completion_tokens": 2000}]
     assert res.message.content == '{"status": "answered"}'
 
 

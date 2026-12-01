@@ -59,7 +59,8 @@ def make_client(backend: str = "ollama"):
         if not key:
             raise ConfigError("GROQ_API_KEY n'est pas défini dans .env")
         model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-        return GroqCompat(_OAI(api_key=key, base_url="https://api.groq.com/openai/v1")), model
+        return GroqCompat(_OAI(api_key=key, base_url="https://api.groq.com/openai/v1",
+                             max_retries=0)), model  # GroqCompat owns the 429 retry policy
     return TimedClient(Client(host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"), timeout=1800)), \
         os.environ.get("VLM_MODEL", DEFAULT_VLM_MODEL)
 

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from MantiClone.generation.citations import check_citations, trim_citations
 from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
-from MantiClone.generation.synthesize import PromptTooLong, shown_evidence
+from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.search import normalize
 
@@ -232,6 +232,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                                               state.get("feedback"))
         except PromptTooLong as e:  # the same prompt would fail again: do not burn a retry on it
             update.update(draft=None, no_retry=True, feedback=f"contexte saturé : {e}")
+        except OutputTruncated as e:  # a longer retry under the same limit would be cut again
+            update.update(draft=None, no_retry=True, feedback=str(e))
         except (ValidationError, ValueError) as e:  # the model broke the answer schema
             update.update(draft=None, feedback=f"réponse invalide : {e}")
         return update
@@ -267,6 +269,11 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         return {"trace": ["respond"], "final": state["draft"]}
 
     def abstain(state: AgentState):
+        if state.get("evidence"):  # sources exist: the pipeline failed (truncation, invalid output, judge, time...), the manual is not at fault
+            return {"trace": ["abstain"], "final": AnswerOut(
+                status="failed", uncertainties=[state.get("feedback") or "échec technique"],
+                answer="Échec technique : la réponse n'a pas pu être produite ou vérifiée. "
+                       "Ce n'est pas une absence de sources ; réessayez ou voir la raison indiquée.")}
         reason = state.get("feedback") or "aucune source pertinente accessible"
         return {"trace": ["abstain"], "final": AnswerOut(
             status="insufficient_evidence", uncertainties=[reason],

@@ -1,10 +1,17 @@
 """Thin shim: makes openai.OpenAI look like ollama.Client for the one call site the graph uses (.chat()).
-Only temperature=0 is forwarded; options/stream are ignored. Ollama's `format` (a JSON schema it enforces) becomes JSON
+Only temperature=0 is forwarded; options/stream are ignored (output limit and reasoning effort come from GROQ_MAX_TOKENS
+and GROQ_REASONING). A 429 is retried after the server's retry-after (2 retries, 75 s of waiting at most); anything else,
+413 included, is raised at once. Ollama's `format` (a JSON schema it enforces) becomes JSON
 mode plus the schema written into the system message: JSON mode alone guarantees valid JSON, not the field names.
 """
 from __future__ import annotations
 
 import json
+import os
+import time
+
+DEFAULT_MAX_TOKENS, DEFAULT_REASONING = 2000, "low"
+MAX_RETRIES, MAX_TOTAL_WAIT = 2, 75.0
 
 
 class _Msg:
@@ -32,8 +39,22 @@ def _usage(resp) -> dict | None:
 class GroqCompat:
     """Drop-in for ollama.Client restricted to .chat(model, messages, ...)."""
 
-    def __init__(self, oai_client):
-        self._c = oai_client
+    def __init__(self, oai_client, sleep=time.sleep):
+        self._c, self._sleep = oai_client, sleep
+
+    def _create(self, **kw):
+        waited = 0.0
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                return self._c.chat.completions.create(**kw)
+            except Exception as e:
+                if getattr(e, "status_code", None) != 429 or attempt == MAX_RETRIES:
+                    raise
+                wait = _retry_after(e, attempt)
+                if waited + wait > MAX_TOTAL_WAIT:
+                    raise
+                self._sleep(wait)
+                waited += wait
 
     def chat(self, model: str, messages: list[dict], format=None, options=None, **_) -> _ChatResp:
         kwargs = {}
@@ -41,9 +62,30 @@ class GroqCompat:
         if isinstance(format, dict):
             kwargs["response_format"] = {"type": "json_object"}
             messages = _with_schema(messages, format)
-        resp = self._c.chat.completions.create(model=model, messages=messages, temperature=0, **kwargs)
+        kwargs["max_completion_tokens"] = _int_env("GROQ_MAX_TOKENS", DEFAULT_MAX_TOKENS)  # reasoning tokens count too
+        if model.startswith("openai/gpt-oss"):
+            effort = os.environ.get("GROQ_REASONING", DEFAULT_REASONING).strip().lower()
+            kwargs["reasoning_effort"] = effort if effort in ("low", "medium", "high") else DEFAULT_REASONING
+        resp = self._create(model=model, messages=messages, temperature=0, **kwargs)
         choice = resp.choices[0]  # "length" in finish_reason means the answer was cut off
         return _ChatResp(choice.message.content or "", getattr(choice, "finish_reason", None), _usage(resp))  # may be empty
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _retry_after(e, attempt: int) -> float:
+    """Seconds to wait: the retry-after header when it is a number, else 5 s, 10 s... (at least 1 s)."""
+    headers = getattr(getattr(e, "response", None), "headers", None) or {}
+    try:
+        return max(1.0, float(headers.get("retry-after")))
+    except (TypeError, ValueError):
+        return 5.0 * (attempt + 1)
 
 
 def _with_schema(messages: list[dict], schema: dict) -> list[dict]:
