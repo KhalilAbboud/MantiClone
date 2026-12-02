@@ -95,11 +95,32 @@ def text_blocks(page: pymupdf.Page, table_boxes: list[pymupdf.Rect]):
     return out
 
 
+
+def footer_signature(rect: pymupdf.Rect, text: str, page_rect: pymupdf.Rect) -> tuple[str, ...] | None:
+    """Match complete bottom-margin blocks, folding digits and ignoring mirrored page-number order."""
+    if rect.y0 < page_rect.y0 + 0.9 * page_rect.height:
+        return None
+    return tuple(sorted(fold(text).split())) or None
+
+
+def repeated_footer_blocks(doc: pymupdf.Document) -> set[tuple[str, ...]]:
+    """A footer can be three separate lines merged into one block by PyMuPDF. The last two raw lines
+    miss its title, and alternating left/right page numbers change the block's word order. Count each
+    complete margin-block signature once per page; do not apply these signatures to body text."""
+    if len(doc) < 4:
+        return set()
+    counts: Counter = Counter()
+    for page in doc:
+        keys = {footer_signature(rect, text, page.rect) for rect, text, _ in text_blocks(page, [])}
+        counts.update(key for key in keys if key is not None)
+    return {key for key, count in counts.items() if count >= max(3, len(doc) / 2)}
+
 def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"):
     doc = pymupdf.open(path)
     document_id, revision = doc_info(doc, Path(path).stem)
     # a block made only of words that run in the headers/footers ("53-1005193-04 7" next to the page number) is one too
     running = {w for line in repeated_lines(doc) for w in line.split()}
+    footer_blocks = repeated_footer_blocks(doc)
     fig_dir = Path(fig_dir)
     fig_dir.mkdir(parents=True, exist_ok=True)
     elements: list[Element] = []
@@ -109,7 +130,9 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
         tables = page.find_tables().tables
         boxes = [pymupdf.Rect(t.bbox) for t in tables]
         blocks = [b for b in text_blocks(page, boxes)
-                  if not (FOOTER_RE.search(b[1]) or DOTS_RE.search(b[1]) or all(w in running for w in fold(b[1]).split()))]
+                  if not (FOOTER_RE.search(b[1]) or DOTS_RE.search(b[1])
+                          or footer_signature(b[0], b[1], page.rect) in footer_blocks
+                          or all(w in running for w in fold(b[1]).split()))]
         heads = [(r, t) for r, t, h in blocks if h]
 
         # --- table rows (cell text re-read by clip so spaces are kept)
@@ -147,7 +170,10 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
                 chunks[-1].append((text, heading))
         for n, parts in enumerate(chunks, 1):
             text = "\n".join(t for t, _ in parts)
-            if len(text) < 20 or all(h for _, h in parts):  # near-empty page, or heading with no body
+            # A list item can look like a heading (especially on a sparse continuation page).
+            # Removing the footer must not make a real packing list disappear as a heading-only chunk.
+            list_item = any(t.startswith(("\u2022 ", "\u2013 ", "\u2014 ", "- ")) for t, _ in parts)
+            if len(text) < 20 or (all(h for _, h in parts) and not list_item):
                 continue
             eid = f"p{p}-s{n}"
             head = parts[0][0] if parts[0][1] else None
