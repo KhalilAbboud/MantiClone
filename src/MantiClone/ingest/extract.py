@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pymupdf
 
+from .translation_profiles import translated_region, translation_bands
+
 ID_RE = re.compile(r"\b[A-Z]{2,}(?:-[A-Z0-9]{2,})*-\d{2,3}\b")  # AL-01, FIG-02, DIAG-FC-01, INC-104
 ROW_ID_RE = re.compile(r"^(AL-\d{2}|INC-\d{3})$")  # table rows that get a meaningful element_id
 CAPTION_RE = re.compile(r"^(?:(FIG-\d{2}) :|FIGURE\s+(\d+)\b)")  # "FIG-02 : ..." (SAN manual) or "FIGURE 2 Front view"
@@ -121,27 +123,33 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
     # a block made only of words that run in the headers/footers ("53-1005193-04 7" next to the page number) is one too
     running = {w for line in repeated_lines(doc) for w in line.split()}
     footer_blocks = repeated_footer_blocks(doc)
+    translations = translation_bands(path)
     fig_dir = Path(fig_dir)
     fig_dir.mkdir(parents=True, exist_ok=True)
     elements: list[Element] = []
 
     for page in doc:
         p = page.number + 1
+        bands = translations.get(p, ())
         tables = page.find_tables().tables
         boxes = [pymupdf.Rect(t.bbox) for t in tables]
         blocks = [b for b in text_blocks(page, boxes)
-                  if not (FOOTER_RE.search(b[1]) or DOTS_RE.search(b[1])
+                  if not (translated_region(b[0], bands) or FOOTER_RE.search(b[1]) or DOTS_RE.search(b[1])
                           or footer_signature(b[0], b[1], page.rect) in footer_blocks
                           or all(w in running for w in fold(b[1]).split()))]
         heads = [(r, t) for r, t, h in blocks if h]
 
         # --- table rows (cell text re-read by clip so spaces are kept)
         for ti, tab in enumerate(tables, 1):
+            if translated_region(tab.bbox, bands):
+                continue
             rows = [[clean(page.get_text("text", clip=pymupdf.Rect(c))) if c else "" for c in r.cells]
                     for r in tab.rows]
             if not rows or EVAL_TABLE_HEADER in "".join(rows[0]).lower().replace(" ", ""):
                 continue
             for ri, row in enumerate(rows[1:], 1):
+                if translated_region(tab.rows[ri].bbox, bands):
+                    continue
                 text = " | ".join(c for c in row if c)
                 if not text:
                     continue
