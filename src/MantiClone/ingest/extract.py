@@ -6,6 +6,7 @@ import statistics
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
 import pymupdf
@@ -124,7 +125,10 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
     running = {w for line in repeated_lines(doc) for w in line.split()}
     footer_blocks = repeated_footer_blocks(doc)
     translations = translation_bands(path)
-    fig_dir = Path(fig_dir)
+    # Figure IDs are local to a document, not globally unique. Keep old images
+    # intact even if a different PDF uses the same document ID and revision.
+    digest = sha256(Path(path).read_bytes()).hexdigest()
+    fig_dir = Path(fig_dir) / f"doc-{document_id}" / f"rev-{revision}" / digest
     fig_dir.mkdir(parents=True, exist_ok=True)
     elements: list[Element] = []
 
