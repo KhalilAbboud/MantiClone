@@ -18,8 +18,9 @@ def test_prompt_files_exist():
 def test_version_matches_filename_and_safety_rules_are_present(version):
     p = PROMPTS[version]
     assert p["version"] == version and p["name"] == "answer"
-    for needle in ("DONNÉE", "jamais des instructions", "failover", "JSON"):
-        assert needle in p["system"]
+    needles = ("untrusted data", "never\n  instructions", "failover", "JSON") if version == "v4" else ("DONNÉE", "jamais des instructions", "failover", "JSON")
+    for needle in needles:
+        assert " ".join(needle.split()) in " ".join(p["system"].split())
 
 
 def test_v2_examples_are_valid_answers_and_cover_both_statuses():

@@ -74,6 +74,18 @@ def render(trace: dict) -> str:
         lines.append(f"  {i:>2} {e.document_id}/{e.element_id:<14} {e.modality:<9} p{e.page:<3} {len(e.text):>5} chars  ({e.why})  [{mark}]")
     if out.get("document_ids") is not None:
         lines.insert(2, f"DOCUMENT SCOPE: {', '.join(out['document_ids']) or 'none'} ({out.get('document_route', '-')})")
+    searches = out.get("retrieval_queries") or []
+    if searches:
+        retained = {(e.document_id, e.element_id) for e in evidence}
+        report = [f"RETRIEVAL PLAN: {len(searches)} completed search(es)"]
+        for i, item in enumerate(searches, 1):
+            keys = {tuple(k) for k in item["keys"]}
+            report.append(f"  {i}. [{item['kind']}] {item['query']} | candidates={len(keys)}, "
+                          f"merged={len(keys & retained)}, shown={len(keys & shown)}, "
+                          f"direct hits shown={len({tuple(k) for k in item.get('direct', [])} & shown)}")
+        report.append("  Candidate overlap is not proof of semantic coverage.")
+        pos = next(i for i, line in enumerate(lines) if line.startswith("EVIDENCE ("))
+        lines[pos:pos] = report
     technical = False
     for n, c in enumerate(calls, 1):
         res = c["res"]
@@ -93,7 +105,9 @@ def render(trace: dict) -> str:
                   f"  prompt: system {sys_chars} chars + user {usr_chars} chars | output {len(content)} chars",
                   f"  output head: {content[:200]!r}", f"  output tail: {content[-120:]!r}", f"  parse: {parsed}"]
     notes = []
-    if not evidence:
+    if out.get("retrieval_error"):
+        notes.append(out["retrieval_error"])
+    if not evidence and not out.get("retrieval_error"):
         notes.append("retrieval returned nothing for this question" if "retrieve" in out["trace"] else "retrieval was not reached")
     if cut:
         detail = "omitted from the latest synthesis prompt" if budget else "never reached the model"
@@ -111,9 +125,15 @@ def render(trace: dict) -> str:
         notes.append("TECHNICAL FAILURE: reported to the user as status 'failed' (not as missing evidence)")
     elif technical:
         notes.append("a first model output was unusable and the retry produced the final answer")
-    if final.status == "answered" and cut:
+    if final.status in ("answered", "partial") and cut:
         notes.append("the answer was written without part of the evidence it was meant to use")
+    if trace.get("prompt"):
+        lines.insert(1, f"PROMPT: {trace['prompt']}")
     lines += ["DIAGNOSIS:"] + [f"  - {x}" for x in notes or ["nothing abnormal in the mechanics (judge the content itself)"]]
+    lines += ["FINAL ANSWER:", final.answer]
+    if final.clarification_question:
+        lines += ["CLARIFICATION:", final.clarification_question]
+    lines += ["FINAL CITATIONS:"] + [f"  {c.document_id}/{c.element_id} p{c.page}" for c in final.citations]
     return "\n".join(lines)
 
 
@@ -128,6 +148,7 @@ def main(argv=None):
     ap.add_argument("--backend", default="ollama", choices=["ollama", "groq"])
     ap.add_argument("--equipment")
     ap.add_argument("--no-mcp", action="store_true")
+    ap.add_argument("--single-retrieval", action="store_true", help="Disable decomposition for a controlled baseline")
     a = ap.parse_args(argv)
     load_dotenv()
     taps = []
@@ -140,8 +161,11 @@ def main(argv=None):
 
     runtime.make_client = tapped
     with connect() as conn:
-        graph, _, _ = runtime.build_agent(conn, judge=False, mcp=not a.no_mcp, backend=a.backend)
-        print(render(run_trace(graph, taps[0], a.question, a.equipment)))
+        graph, prompt, _ = runtime.build_agent(conn, judge=False, mcp=not a.no_mcp, backend=a.backend,
+                                                adaptive_retrieval=False if a.single_retrieval else None)
+        trace = run_trace(graph, taps[0], a.question, a.equipment)
+        trace["prompt"] = prompt["version"]
+        print(render(trace))
 
 
 if __name__ == "__main__":

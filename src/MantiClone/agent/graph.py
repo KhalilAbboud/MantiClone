@@ -14,23 +14,16 @@ from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
 from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Synthesis, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
-from MantiClone.retrieval.search import normalize
-from MantiClone.retrieval.scope import DocumentScope, equipment_documents
+from MantiClone.retrieval.planning import evidence_key, merge_results, plan_queries
+from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents
 
 from .guard import filter_evidence, filter_observations, filter_tickets
 from .photo_match import best_match, tokens
+from .reply_language import english_reply
 from .state import AgentState
+from .safety import alarm_codes, hard_stop, led_clarification, observation_text, triage
 
-LED_WORDS = re.compile(r"\b(voyants?|leds?|diodes?)\b")
-ALARM_CODE = re.compile(r"\bal[\s_-]?(\d{2})\b")  # "AL-03", "AL03", "AL 03", "al_03"
 EQUIPMENT_RE = re.compile(r"\b(SAN-[A-Z0-9-]+|SW-[A-Z0-9-]+|BAIE-[A-Z0-9-]+)\b", re.IGNORECASE)
-# Hard stops from the manual: AL-03 (ALARM-TAB-01) and the "Arret et escalade" section (volume access lost,
-# data integrity at risk). The assistant stops and hands over; it never tries to diagnose these.
-ESCALATE_CODES = {"al-03"}
-ESCALATE_PHRASES = re.compile(  # people write "le volume VOL-DB est indisponible": allow words in between
-    r"perte d'?acces aux volumes|integrite des donnees|"
-    r"\bvolumes?\b.{0,40}\bindisponib\w*|\bindisponib\w*.{0,20}\bvolumes?\b")
-
 
 _UNSAFE = re.compile(r"[<>\x00-\x1f]")
 
@@ -63,6 +56,8 @@ class AgentConfig:
     max_mcp_calls: int = 3  # the spec's budget per request
     timeout_s: float = 60.0
     block_on_unsupported_claims: bool = False  # claim-level flags of a small judge are noisy: advisory by default
+    localize_replies: bool = False  # enabled by the v4 runtime; legacy graph callers retain French messages
+    adaptive_retrieval: bool = False  # v4 runtime opts in; legacy callers retain a single search
 
 
 @dataclass
@@ -77,41 +72,10 @@ class Deps:
     document_router: Callable[[str, str | None, dict | None], DocumentScope] | None = None
 
 
-def alarm_codes(text) -> set[str]:
-    """Every alarm code written in a text, in canonical form ("al-03")."""
-    return {f"al-{n}" for n in ALARM_CODE.findall(normalize(str(text or "")))}
-
-
-def triage(question: str, observations: dict | None) -> dict | None:
-    """Decide before any retrieval: escalate, ask for more, or go on. Safety first, then missing information."""
-    obs = observations or {}
-    q = normalize(question)
-    seen = " ".join([str(obs.get("alarm_code") or ""), *(str(t) for t in obs.get("visible_text") or [])])
-    q_codes, o_codes = alarm_codes(question), alarm_codes(seen)  # everything read on the photo, OCR included
-    codes = q_codes | o_codes  # the photo must never hide a code typed in the question, nor the reverse
-    if codes & ESCALATE_CODES or ESCALATE_PHRASES.search(q):
-        return {"kind": "escalate",
-                "message": "Arrêt du diagnostic automatisé : une alarme de volume indisponible, une perte d'accès aux "
-                           "volumes ou un risque pour l'intégrité des données doit être escaladé vers un technicien "
-                           "habilité ou le responsable SAN. Aucune action n'est lancée depuis l'assistant. "
-                           "Voir la section « Arrêt et escalade » et l'alarme AL-03 du manuel.",
-                "uncertainty": "Situation hors du périmètre documentaire de l'assistant."}
-    if q_codes and o_codes and not q_codes & o_codes:  # manual: "alertes contradictoires" -> stop and escalate
-        return {"kind": "escalate",
-                "message": f"Arrêt du diagnostic automatisé : alertes contradictoires (photo : "
-                           f"{', '.join(sorted(c.upper() for c in o_codes))} ; question : "
-                           f"{', '.join(sorted(c.upper() for c in q_codes))}). Vérifiez le panneau avec un technicien "
-                           "habilité. Voir la section « Arrêt et escalade » du manuel.",
-                "uncertainty": "Le code lu sur la photo ne correspond pas au code indiqué dans la question."}
-    if LED_WORDS.search(q) and not codes:
-        return {"kind": "clarify",
-                "question": "Pouvez-vous indiquer le code d'alarme affiché (par exemple AL-01), le modèle de "
-                            "l'équipement et le contexte du panneau (photo large de la face avant) ?",
-                "uncertainty": "Un voyant seul ne permet pas d'identifier la cause."}
-    return None
-
-
 def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
+    def english(state: AgentState) -> bool:
+        return cfg.localize_replies and english_reply(state["question"])
+
     def out_of_budget(state: AgentState) -> str | None:
         if state["llm_calls"] >= cfg.max_llm_calls:
             return "budget d'appels au modèle atteint"
@@ -126,13 +90,16 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def refuse(state: AgentState):
         return {"trace": ["refuse"], "final": AnswerOut(
-            status="refused", answer="Accès refusé : aucun groupe d'accès n'est autorisé pour cet utilisateur.")}
+            status="refused", answer=("Access denied: this user has no authorized access group." if english(state) else
+                                      "Accès refusé : aucun groupe d'accès n'est autorisé pour cet utilisateur."))}
 
     def analyze_image(state: AgentState):
         """Whatever the picture is, try to read it: OCR always (it needs no model), the vision model when there is one.
         A failure of either is a note, never a stop: the picture is then looked for in the documents with what was read."""
         update, notes, texts = {"trace": ["analyze_image"], "llm_calls": state["llm_calls"]}, [], []
         obs = dict(state.get("observations") or {})
+        # Keep pre-analysis signals even if the vision model overwrites its fields.
+        reported = observation_text(obs)
         if deps.ocr:
             try:
                 texts.append(deps.ocr(state["image"]))
@@ -153,7 +120,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             codes = alarm_codes(photo_text)
             if not obs.get("alarm_code") and len(codes) == 1:
                 obs["alarm_code"] = next(iter(codes)).upper()
-        return {**update, "observations": obs, "photo_text": photo_text, "guard_notes": _notes(state, notes)}
+        return {**update, "observations": obs, "photo_text": photo_text, "reported_observation_text": reported, "guard_notes": _notes(state, notes)}
 
     def photo_gate(state: AgentState):
         """Is the picture in the documents? If nothing retrieved contains it, say so and ask: it may come from another
@@ -162,6 +129,17 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         found, _ = best_match(text, state["evidence"], alarm_codes(text))
         if found is not None:
             return {"trace": ["photo_gate"], "observations": {**(state.get("observations") or {}), "matched_element": found.element_id}}
+        if english(state):
+            if not tokens(text):
+                question = ("I cannot read text on this image to find it in the documents. "
+                            "Can you identify the equipment or alarm code, or provide a wider photo?")
+                uncertainty = "No readable text in the image."
+            else:
+                question = ("I cannot match this image to the authorized documents. Can you identify its origin, "
+                            "the equipment or what you are looking for?")
+                uncertainty = "The image does not match any authorized passage or figure."
+            return {"trace": ["photo_gate"], "triage": {"kind": "clarify", "question": question,
+                    "uncertainty": uncertainty}}
         if not tokens(text):
             return {"trace": ["photo_gate"], "triage": {"kind": "clarify", "question":
                     "Je n'arrive pas à lire de texte sur cette image, donc je ne peux pas la retrouver dans les documents. "
@@ -173,18 +151,28 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                 "uncertainty": "L'image ne correspond à aucun passage ni schéma des documents autorisés."}}
 
     def gate(state: AgentState):
-        decision = triage(state["question"], state.get("observations"))
+        # Safety wins over conflicts, document defaults and documentary wording.
+        # Check raw signals before filtering; filtering cannot erase a critical code.
+        raw = state.get("observations") or {}
+        extra = "\n".join((state.get("reported_observation_text") or "", state.get("photo_text") or ""))
+        decision = hard_stop(state["question"], raw, extra_observed_text=extra, english=english(state))
         update = {"trace": ["gate"], "triage": decision}
-        if decision is not None or deps.document_router is None:
-            return update  # preserve existing hard stops; their generalization is separate
-        obs, notes = filter_observations(dict(state.get("observations") or {}))
-        route = deps.document_router(state["question"], state.get("equipment_id"), obs)
-        update.update(document_ids=list(route.document_ids), document_route=route.reason,
-                      guard_notes=_notes(state, notes))
-        if route.conflict:
-            update["triage"] = {"kind": "clarify", "question":
-                                "Quel manuel ou modèle d'équipement concerne la demande ?",
-                                "uncertainty": "Les indications d'équipement sont contradictoires."}
+        if decision is not None:
+            return update
+        obs, notes = filter_observations(dict(raw))
+        router = deps.document_router or route_documents
+        route = router(state["question"], state.get("equipment_id"), obs)
+        update["guard_notes"] = _notes(state, notes)
+        if deps.document_router is not None:
+            update.update(document_ids=list(route.document_ids), document_route=route.reason)
+            if route.conflict:
+                update["triage"] = {"kind": "clarify", "question":
+                                    ("Which manual or equipment model does this request concern?" if english(state) else
+                                     "Quel manuel ou modèle d'équipement concerne la demande ?"),
+                                    "uncertainty": ("The equipment information conflicts." if english(state) else
+                                                    "Les indications d'équipement sont contradictoires.")}
+                return update
+        update["triage"] = led_clarification(state["question"], obs, route, has_image=bool(state.get("image")), english=english(state))
         return update
 
     def escalate(state: AgentState):
@@ -195,7 +183,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def clarify(state: AgentState):
         t = state["triage"]
         return {"trace": ["clarify"], "final": AnswerOut(
-            status="needs_clarification", answer="Information insuffisante pour répondre de façon fiable.",
+            status="needs_clarification", answer=("More information is needed for a reliable answer." if english(state) else
+                                                  "Information insuffisante pour répondre de façon fiable."),
             uncertainties=[t["uncertainty"]], clarification_question=t["question"])}
 
     def retrieve(state: AgentState):
@@ -203,11 +192,37 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         query = " ".join(x for x in (state["question"], code, (state.get("photo_text") or "")[:300]) if x)  # the photo's text is a query too
         scope = state.get("document_ids")
         kw = {} if scope is None else {"document_ids": scope}
-        kept, notes = filter_evidence(deps.retrieve(query, state["user"]["groups"], **kw))
-        if scope is not None:
-            # Defence in depth: never forward out-of-scope rows, even from a faulty retriever.
-            kept = [e for e in kept if e.document_id in scope]
-        update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": _notes(state, notes)}  # keeps what the photo step noted
+        queries = (plan_queries(query, document_ids=scope or ())
+                   if cfg.adaptive_retrieval and not state.get("image") and not code else (query,))
+        results, notes, report = [], [], []
+        for part in queries:
+            # Bound the additional local retrieval work by the existing deadline.
+            if len(queries) > 1 and deps.clock() > state["deadline"]:
+                return {"trace": ["retrieve"], "evidence": [], "retrieval_error": "retrieval deadline exceeded",
+                        "retrieval_queries": report, "guard_notes": _notes(state, notes)}
+            try:
+                hits, rejected = filter_evidence(deps.retrieve(part, state["user"]["groups"], **kw))
+            except Exception as exc:
+                if len(queries) == 1:
+                    raise  # retain historical single-search exception behavior
+                return {"trace": ["retrieve"], "evidence": [],
+                        "retrieval_error": f"retrieval failed ({type(exc).__name__})",
+                        "retrieval_queries": report, "guard_notes": _notes(state, notes)}
+            notes.extend(rejected)
+            if scope is not None:
+                # Defence in depth on EVERY search; a subquery cannot re-route.
+                hits = [e for e in hits if e.document_id in scope]
+            results.append(hits)
+            report.append({"query": part, "keys": [evidence_key(e) for e in hits],
+                           "direct": [evidence_key(e) for e in hits if e.why.startswith("retrieved")],
+                           "kind": "single" if len(queries) == 1 else
+                           ("original" if len(report) == len(queries) - 1 else "facet")})
+        if len(queries) > 1 and deps.clock() > state["deadline"]:
+            return {"trace": ["retrieve"], "evidence": [], "retrieval_error": "retrieval deadline exceeded",
+                    "retrieval_queries": report, "guard_notes": _notes(state, notes)}
+        kept = merge_results(results)
+        update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": _notes(state, notes),
+                  "retrieval_queries": report}
         if scope is not None and set(scope) - {e.document_id for e in kept}:
             # A requested manual may be absent or inaccessible. Do not fall back
             # to another manual or claim a complete comparison from one side.
@@ -277,7 +292,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def verify(state: AgentState):
         draft = state["draft"]
-        if draft.status != "answered":  # a clarification or an abstention has nothing to cite
+        if draft.status not in ("answered", "partial"):  # a clarification or an abstention has nothing to cite
             return {"trace": ["verify"]}
         shown = state.get("shown_evidence")
         if shown is None:  # injected legacy synthesis functions
@@ -319,6 +334,19 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         return {"trace": ["respond"], "final": state["draft"]}
 
     def abstain(state: AgentState):
+        if state.get("retrieval_error"):
+            return {"trace": ["abstain"], "final": AnswerOut(status="failed",
+                    answer=("Technical retrieval failure. Please retry." if english(state) else
+                            "Échec technique de la recherche. Réessayez."),
+                    uncertainties=[state["retrieval_error"]])}
+        if english(state):
+            if state.get("evidence"):
+                return {"trace": ["abstain"], "final": AnswerOut(
+                    status="failed", uncertainties=[state.get("feedback") or "Unknown technical failure."],
+                    answer="Technical failure, not missing evidence. Please retry or inspect the diagnostic reason.")}
+            return {"trace": ["abstain"], "final": AnswerOut(
+                status="insufficient_evidence", uncertainties=["No relevant authorized evidence was available for the request."],
+                answer="I cannot answer reliably from the available evidence.")}
         if state.get("evidence"):  # sources exist: the pipeline failed (truncation, invalid output, judge, time...), the manual is not at fault
             return {"trace": ["abstain"], "final": AnswerOut(
                 status="failed", uncertainties=[state.get("feedback") or "échec technique"],

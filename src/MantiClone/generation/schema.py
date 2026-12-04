@@ -50,20 +50,24 @@ class AnswerOut(BaseModel):
     uncertainties: list[str] = []
     clarification_question: str | None = None
     proposed_ticket: ProposedTicket | None = None
-    status: Literal["answered", "needs_clarification", "insufficient_evidence", "refused", "escalate", "failed"]  # "failed": set by the pipeline only
+    status: Literal["answered", "partial", "needs_clarification", "insufficient_evidence", "refused", "escalate", "failed"]  # "failed": set by the pipeline only
 
     @model_validator(mode="after")
     def _consistent(self):
-        if self.status == "answered" and not self.citations:
-            raise ValueError("an answered response needs at least one citation")
+        if self.status in ("answered", "partial") and not self.citations:
+            raise ValueError("a sourced response needs at least one citation")
+        if self.status == "partial" and not any(u.strip() for u in self.uncertainties):
+            raise ValueError("a partial response needs explicit missing information in uncertainties")
+        if self.status == "partial" and self.proposed_ticket is not None:
+            raise ValueError("a partial response cannot propose a ticket")
         if self.status == "needs_clarification" and not self.clarification_question:
             raise ValueError("needs_clarification requires a clarification_question")
         return self
 
 
-def answer_schema() -> dict:
-    """The schema sent to the model: "failed" is a pipeline status (technical failure), never a model choice."""
+def answer_schema(*, allow_partial: bool = False) -> dict:
+    """Keep historical prompt schemas stable; v4 opts into partial. Failed is pipeline-only."""
     schema = AnswerOut.model_json_schema()
     status = schema["properties"]["status"]
-    status["enum"] = [s for s in status["enum"] if s != "failed"]
+    status["enum"] = [s for s in status["enum"] if s != "failed" and (allow_partial or s != "partial")]
     return schema

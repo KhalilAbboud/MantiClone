@@ -27,6 +27,7 @@ class Evidence:
     header: list[str] | None = None  # column names of the table a row comes from
     heading: str | None = None  # section the element sits in
     ocr_text: str | None = None  # text read on a figure by OCR: a machine reading, not a quote
+    retrieval_facets: tuple[int, ...] = ()  # targeted-query matches, not semantic coverage
 
 
 def _evidence(row, why: str) -> Evidence:

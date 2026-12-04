@@ -24,7 +24,7 @@ from .timing import TimedClient
 from .graph import AgentConfig, Deps, build_graph
 from .mcp_client import MCPMaintenanceClient
 
-ANSWER_PROMPT_DEFAULT = "v3"  # measured: dev set 9/9, clean held-out set 10/10; override with ANSWER_PROMPT
+ANSWER_PROMPT_DEFAULT = "v4"  # v3 remains selectable for historical comparisons
 
 
 def make_fetch_tickets_fn(client: MCPMaintenanceClient | None = None):
@@ -67,7 +67,7 @@ def make_client(backend: str = "ollama"):
 
 
 def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True, clip: bool | None = None,
-                images: int | None = None, backend: str = "ollama"):
+                images: int | None = None, backend: str = "ollama", adaptive_retrieval: bool | None = None):
     """Returns (graph, prompt, model). The spec's 60 s timeout assumes a GPU; a laptop needs minutes."""
     client, model = make_client(backend=backend)
     prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', ANSWER_PROMPT_DEFAULT)}")
@@ -87,4 +87,7 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
     deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images), analyze,
                 judge=make_judge_fn(client, model, load_prompt(f"evidence_check_{os.environ.get('JUDGE_PROMPT', 'v2')}")) if judge else None,
                 fetch_tickets=fetch_tickets, ocr=ocr_fn, document_router=route_documents)
-    return build_graph(deps, AgentConfig(timeout_s=timeout_s)), prompt, model
+    if adaptive_retrieval is None:
+        adaptive_retrieval = prompt.get("version") == "v4" and os.environ.get("MAINTIDOC_ADAPTIVE_RETRIEVAL", "1") == "1"
+    return build_graph(deps, AgentConfig(timeout_s=timeout_s, localize_replies=prompt.get("version") == "v4",
+                                         adaptive_retrieval=adaptive_retrieval)), prompt, model

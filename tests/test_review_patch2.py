@@ -66,11 +66,12 @@ def _script(name):
 
 def test_create_test_db_never_prints_the_password(capsys):
     m = _script("create_test_db")
-    url = "postgresql://maint:S3cretPw!@localhost:5432/maintidoc"
+    password = "dummy" + "-password-for-test"
+    url = f"postgresql://maint:{password}@localhost:5432/maintidoc"
     assert m.test_db_name(url) == "maintidoc_test"
-    assert m.test_db_url(url).endswith("/maintidoc_test") and "S3cretPw" in m.test_db_url(url)  # only used to connect
+    assert m.test_db_url(url).endswith("/maintidoc_test") and password in m.test_db_url(url)  # only used to connect
     hint = m.powershell_hint(url)
-    assert "S3cretPw" not in hint and "maintidoc_test" in hint and "$env:DATABASE_URL" in hint
+    assert password not in hint and "maintidoc_test" in hint and "$env:DATABASE_URL" in hint
     assert re.sub(r"/[^/?]+$", "/maintidoc_test", url) == m.test_db_url(url)  # the shell rule yields the same URL
 
 
@@ -131,9 +132,9 @@ def wiring(monkeypatch):
 def test_build_agent_defaults(wiring):
     runtime, seen = wiring
     graph, prompt, model = runtime.build_agent(None)
-    assert prompt["version"] == "v3" and model == "fake-model"
+    assert prompt["version"] == "v4" and model == "fake-model"
     assert seen["deps"].judge is not None and seen["deps"].fetch_tickets is not None and seen["deps"].analyze is not None
-    assert seen["cfg"] == {"timeout_s": 900}
+    assert seen["cfg"] == {"timeout_s": 900, "localize_replies": True}
 
 
 def test_build_agent_switches(wiring, monkeypatch):
@@ -141,7 +142,7 @@ def test_build_agent_switches(wiring, monkeypatch):
     monkeypatch.setenv("ANSWER_PROMPT", "v2")
     _, prompt, _ = runtime.build_agent(None, timeout_s=60, judge=False, mcp=False)
     assert prompt["version"] == "v2" and seen["deps"].judge is None and seen["deps"].fetch_tickets is None
-    assert seen["cfg"] == {"timeout_s": 60}
+    assert seen["cfg"] == {"timeout_s": 60, "localize_replies": False}
 
 
 def test_default_vlm_model_is_the_instruct_one(wiring):

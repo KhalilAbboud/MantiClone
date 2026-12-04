@@ -7,7 +7,7 @@ def content_problems(item: dict, status: str, answer: str, n_cites: int) -> list
     """Content checks for answered items, accent- and case-insensitive.
     must_include: list of groups, each group a list of alternatives (one must appear); must_not_include: forbidden
     phrases; max_cites: citation budget (answers that cite everything retrieved are not precise)."""
-    if status != "answered":
+    if status not in ("answered", "partial"):
         return []
     text, problems = normalize(answer), []
     for group in item.get("must_include", []):
@@ -29,9 +29,9 @@ def score_answer(item: dict, final: AnswerOut, checks: list[CitationCheck]) -> l
         problems.append(f"status {final.status!r}, expected one of {item['expected_status']}")
     problems += [f"citation {c.citation.element_id}: {c.reason}" for c in checks if not c.ok]
     cited = {c.element_id for c in final.citations}
-    if final.status == "answered" and item.get("cite_any") and not cited & set(item["cite_any"]):
+    if final.status in ("answered", "partial") and item.get("cite_any") and not cited & set(item["cite_any"]):
         problems.append(f"cites {sorted(cited)}, expected at least one of {item['cite_any']}")
     pages = {c.page for c in final.citations}
-    if final.status == "answered" and item.get("cite_pages") and not pages & set(item["cite_pages"]):
+    if final.status in ("answered", "partial") and item.get("cite_pages") and not pages & set(item["cite_pages"]):
         problems.append(f"cites pages {sorted(pages)}, expected at least one of {item['cite_pages']}")
     return problems + content_problems(item, final.status, final.answer, len(final.citations))

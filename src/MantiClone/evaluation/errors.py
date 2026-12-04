@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-PRIORITY = ["technical_failure", "unsupported_answer", "false_negative", "wrong_status", "content_error", "citation_invalid",
+PRIORITY = ["technical_failure", "unsupported_answer", "false_negative", "incomplete_answer", "wrong_status", "content_error", "citation_invalid",
             "citation_miss", "citation_budget", "other"]
 
 
@@ -17,6 +17,8 @@ def problem_label(problem: str, status: str) -> str:
         wants_answer = problem.split("expected one of ", 1)[-1].startswith("['answered'")
         if status in ("insufficient_evidence", "needs_clarification") and wants_answer:
             return "false_negative"  # abstained although the manual answers
+        if status == "partial" and wants_answer:
+            return "incomplete_answer"
         if status == "answered":
             return "unsupported_answer"  # answered where it should abstain, clarify or escalate
         return "wrong_status"

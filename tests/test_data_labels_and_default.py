@@ -31,9 +31,9 @@ def test_caller_dict_is_not_modified():
     assert "open_tickets" in obs
 
 
-def test_default_prompt_is_the_measured_one():
+def test_default_prompt_is_v4():
     pytest.importorskip("ollama")
     from MantiClone.agent.runtime import ANSWER_PROMPT_DEFAULT
 
-    assert ANSWER_PROMPT_DEFAULT == "v3"
-    assert (Path(__file__).resolve().parents[1] / "prompts" / "answer_v3.yaml").exists()
+    assert ANSWER_PROMPT_DEFAULT == "v4"
+    assert (Path(__file__).resolve().parents[1] / "prompts" / "answer_v4.yaml").exists()

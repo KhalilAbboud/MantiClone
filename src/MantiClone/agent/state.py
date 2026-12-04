@@ -11,6 +11,7 @@ class AgentState(TypedDict, total=False):
     image: bytes | None  # the technician's photo
     observations: dict | None  # what the photo shows, unverified; e.g. {"alarm_code": "AL-01"}
     photo_text: str  # text read on the photo (OCR and, when a vision model is available, its transcription)
+    reported_observation_text: str  # safety-only: observations before photo analysis overwrites fields
     deadline: float
     llm_calls: int
     retries: int
@@ -19,6 +20,8 @@ class AgentState(TypedDict, total=False):
     triage: dict | None  # gate decision: {"kind": "clarify" | "escalate", ...}
     document_ids: list[str]  # selected manual scope, not a permission grant
     document_route: str  # diagnostic reason for the selection
+    retrieval_queries: list[dict]  # query and authorized candidate keys, for diagnostics
+    retrieval_error: str  # technical failure during bounded multi-query retrieval
     evidence: list[Evidence]
     shown_evidence: list[Evidence]  # exact complete sources in the latest synthesis request
     context_budget: dict | None  # estimated Groq prompt usage and configured reserves; None for Ollama

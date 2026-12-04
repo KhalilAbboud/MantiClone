@@ -18,7 +18,7 @@ load_dotenv()
 st.set_page_config(page_title="MaintiDoc", page_icon="🛠️")
 ss, audit = st.session_state, AuditLog()
 # Everything written by the model or read from a document is shown with st.text: Streamlit never renders it as markdown or HTML.
-STATUS = {"answered": ("success", "Réponse sourcée"), "needs_clarification": ("warning", "Clarification nécessaire"),
+STATUS = {"answered": ("success", "Réponse sourcée"), "partial": ("warning", "Réponse partielle : informations manquantes"), "needs_clarification": ("warning", "Clarification nécessaire"),
           "escalate": ("error", "Escalade : arrêt du diagnostic automatisé"),
           "insufficient_evidence": ("info", "Sources insuffisantes"), "refused": ("error", "Accès refusé"),
           "failed": ("error", "Échec technique (pas une absence de sources)")}
