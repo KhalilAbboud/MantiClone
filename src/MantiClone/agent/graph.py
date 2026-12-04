@@ -10,11 +10,13 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
 from MantiClone.generation.citations import check_citations, trim_citations
+from MantiClone.generation.claim_review import ClaimReview, ReviewContractError, rejected_claims, safe_review_text, source_key, validate_review
+from MantiClone.generation.output_checks import output_errors
 from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
 from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Synthesis, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
-from MantiClone.retrieval.planning import evidence_key, merge_results, plan_queries
+from MantiClone.retrieval.planning import evidence_key, merge_results, plan_queries, prioritize_facet_hits
 from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents
 
 from .guard import filter_evidence, filter_observations, filter_tickets
@@ -58,6 +60,7 @@ class AgentConfig:
     block_on_unsupported_claims: bool = False  # claim-level flags of a small judge are noisy: advisory by default
     localize_replies: bool = False  # enabled by the v4 runtime; legacy graph callers retain French messages
     adaptive_retrieval: bool = False  # v4 runtime opts in; legacy callers retain a single search
+    strict_output: bool = False  # v4 runtime: validate format and do not silently trim citations
 
 
 @dataclass
@@ -70,6 +73,7 @@ class Deps:
     fetch_tickets: Callable[[str, dict], list[dict]] | None = None  # (equipment_id, user_dict) -> tickets
     ocr: Callable[[bytes], str] | None = None  # photo -> text printed on it
     document_router: Callable[[str, str | None, dict | None], DocumentScope] | None = None
+    claim_judge: Callable[..., ClaimReview] | None = None
 
 
 def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
@@ -86,7 +90,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def authz(state: AgentState):
         return {"trace": ["authz"], "deadline": deps.clock() + cfg.timeout_s, "llm_calls": 0, "retries": 0,
                 "feedback": None, "triage": None, "draft": None, "no_retry": False, "judge_notes": [],
-                "mcp_calls": 0, "mcp_error": None, "guard_notes": []}
+                "mcp_calls": 0, "mcp_error": None, "guard_notes": [], "claim_reviews": [], "review_errors": [], "repair_topics": []}
 
     def refuse(state: AgentState):
         return {"trace": ["refuse"], "final": AnswerOut(
@@ -212,6 +216,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             if scope is not None:
                 # Defence in depth on EVERY search; a subquery cannot re-route.
                 hits = [e for e in hits if e.document_id in scope]
+            if len(queries) > 1 and len(report) < len(queries) - 1:
+                hits = prioritize_facet_hits(part, hits)
             results.append(hits)
             report.append({"query": part, "keys": [evidence_key(e) for e in hits],
                            "direct": [evidence_key(e) for e in hits if e.why.startswith("retrieved")],
@@ -301,11 +307,18 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if bad:
             why = "; ".join(f"{c.citation.element_id} ({c.reason})" for c in bad)
             return {"trace": ["verify"], "draft": None, "feedback": f"citations invalides : {why}"}
-        draft = trim_citations(draft, state["evidence"], cfg.max_citations)  # after validation, before the judge
+        if cfg.strict_output or deps.claim_judge is not None:
+            errors = output_errors(state["question"], draft, shown, cfg.max_citations)
+            if errors:
+                return {"trace": ["verify"], "draft": None, "feedback": " ".join(errors), "repair_topics": []}
+        else:
+            draft = trim_citations(draft, state["evidence"], cfg.max_citations)  # historical path
         scope = set(state.get("document_ids") or [])
         if len(scope) > 1 and scope - {c.document_id for c in draft.citations}:
             return {"trace": ["verify"], "draft": None,
                     "feedback": "la réponse comparative doit citer chaque manuel demandé"}
+        if deps.claim_judge is not None:
+            return review_claims(state, draft, shown)
         if deps.judge is None:
             return {"trace": ["verify"], "draft": draft}
         if reason := out_of_budget(state):  # citations cannot be checked in time: do not answer unchecked
@@ -323,8 +336,92 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             new_draft, why = None, "la vérification ne soutient pas chaque manuel demandé"
         return {**update, "draft": new_draft, "feedback": why, "judge_notes": verdict.unsupported_claims}
 
+    def review_claims(state, draft, shown):
+        if reason := out_of_budget(state):
+            return {"trace": ["verify"], "draft": None, "no_retry": True, "feedback": reason}
+        cited_keys = {source_key(c) for c in draft.citations}
+        cited = [e for e in shown if source_key(e) in cited_keys]
+        update = {"trace": ["verify"], "llm_calls": state["llm_calls"] + 1, "repair_topics": []}
+        # A malformed judge response is not the draft's fault. Retry only the
+        # review contract, once per request, within the same call/time budget.
+        errors = list(state.get("review_errors", []))
+        try:
+            try:
+                verdict = validate_review(deps.claim_judge(state["question"], draft, cited), draft, cited)
+            except ReviewContractError as exc:
+                can_retry_review = (not errors and update["llm_calls"] < cfg.max_llm_calls
+                                    and deps.clock() <= state["deadline"])
+                errors.append(str(exc))
+                update["review_errors"] = errors
+                if not can_retry_review:
+                    raise
+                update["llm_calls"] += 1
+                try:
+                    verdict = validate_review(deps.claim_judge(state["question"], draft, cited, repair=True), draft, cited)
+                except ReviewContractError as second:
+                    errors.append(str(second))
+                    raise
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, JudgeFailed) else type(exc).__name__
+            return {**update, "draft": None, "no_retry": True,
+                    "feedback": f"claim verification failed ({detail})"}
+        rejected = rejected_claims(verdict)
+        missing = list(dict.fromkeys(verdict.missing))
+        supported_keys = {k for c in verdict.claims if c.verdict == "supported" for k in c.sources}
+        unused = cited_keys - supported_keys
+        notes = [f"{c.verdict}: {_UNSAFE.sub(' ', c.claim)}: {c.reason}" for c in rejected]
+        history = [*state.get("claim_reviews", []), verdict.model_dump()]
+        update.update(claim_reviews=history, judge_notes=notes)
+        # One bounded repair must leave room for both a synthesis and a fresh review.
+        can_repair = (state["retries"] < cfg.max_retries and
+                      update["llm_calls"] + 2 <= cfg.max_llm_calls and deps.clock() <= state["deadline"])
+        if rejected or unused:
+            # Never expose rejected claims as a partial answer. Only a newly reviewed draft can pass.
+            feedback = "Unsupported or contradicted claims: " + "; ".join(notes[:6]) if rejected else "Some citations do not support any verified claim."
+            if missing:
+                feedback += " Missing topics: " + "; ".join(missing)
+            return {**update, "draft": None, "feedback": feedback[:1000],
+                    "repair_topics": missing[:2], "no_retry": not can_repair}
+        if missing:
+            if can_repair:
+                return {**update, "draft": None, "feedback": "Missing requested information: " + "; ".join(missing)[:800],
+                        "repair_topics": missing[:2]}
+            # All reviewed claims supported, but incomplete. Never create a ticket from it.
+            partial = AnswerOut.model_validate({**draft.model_dump(), "status": "partial", "proposed_ticket": None,
+                        "uncertainties": list(dict.fromkeys([*draft.uncertainties, *missing]))})
+            return {**update, "draft": partial, "feedback": None}
+        return {**update, "draft": draft, "feedback": None}
+
     def retry(state: AgentState):
-        return {"trace": ["retry"], "retries": state["retries"] + 1}
+        update = {"trace": ["retry"], "retries": state["retries"] + 1}
+        topics = state.get("repair_topics") or []
+        if not topics or state.get("image"):
+            return update
+        # Review text is untrusted: it is a search hint only, never a scope or ACL grant.
+        scope = state.get("document_ids")
+        kw = {} if scope is None else {"document_ids": scope}
+        notes, groups, reports = [], [], list(state.get("retrieval_queries") or [])
+        for topic in list(dict.fromkeys(topics))[:2]:
+            if deps.clock() > state["deadline"] or not safe_review_text(topic) or len(topic) > 200:
+                break
+            try:
+                hits, rejected = filter_evidence(deps.retrieve(topic, state["user"]["groups"], **kw))
+            except Exception as exc:
+                notes.append(f"correction retrieval failed ({type(exc).__name__})")
+                continue
+            notes.extend(rejected)
+            if scope is not None:
+                hits = [e for e in hits if e.document_id in scope]
+            groups.append(hits)
+            reports.append({"query": topic, "keys": [evidence_key(e) for e in hits],
+                            "direct": [evidence_key(e) for e in hits if e.why.startswith("retrieved")], "kind": "repair"})
+        if groups:
+            # Prioritize newly searched topics, preserve the previous packet and fill from the original candidates.
+            previous = state.get("shown_evidence") or state["evidence"]
+            merged = merge_results([*groups, previous, state["evidence"]])
+            if scope is None or set(scope).issubset({e.document_id for e in merged}):
+                update["evidence"] = merged
+        return {**update, "guard_notes": _notes(state, notes), "retrieval_queries": reports, "repair_topics": []}
 
     def respond(state: AgentState):
         if len(state.get("document_ids") or []) > 1:
@@ -362,6 +459,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             return ok
         if state.get("no_retry"):
             return "abstain"
+        if deps.claim_judge is not None and state["llm_calls"] + 2 > cfg.max_llm_calls:
+            return "abstain"  # no corrective synthesis without room for its review
         return "retry" if state["retries"] < cfg.max_retries and not out_of_budget(state) else "abstain"
 
     def after_authz(state: AgentState):

@@ -119,6 +119,8 @@ def wiring(monkeypatch):
     monkeypatch.chdir(ROOT)
     monkeypatch.delenv("ANSWER_PROMPT", raising=False)
     monkeypatch.delenv("VLM_MODEL", raising=False)
+    monkeypatch.delenv("MAINTIDOC_ADAPTIVE_RETRIEVAL", raising=False)
+    monkeypatch.delenv("JUDGE_PROMPT", raising=False)
     monkeypatch.setattr(runtime, "make_client", lambda backend="ollama": (object(), "fake-model"))
     monkeypatch.setattr(runtime, "default_embedder", lambda: None)
     monkeypatch.setattr(runtime, "make_retrieve_fn", lambda conn, emb: (lambda q, g: []))
@@ -133,8 +135,8 @@ def test_build_agent_defaults(wiring):
     runtime, seen = wiring
     graph, prompt, model = runtime.build_agent(None)
     assert prompt["version"] == "v4" and model == "fake-model"
-    assert seen["deps"].judge is not None and seen["deps"].fetch_tickets is not None and seen["deps"].analyze is not None
-    assert seen["cfg"] == {"timeout_s": 900, "localize_replies": True}
+    assert seen["deps"].claim_judge is None and seen["deps"].judge is not None and seen["deps"].fetch_tickets is not None and seen["deps"].analyze is not None
+    assert seen["cfg"] == {"timeout_s": 900, "localize_replies": True, "adaptive_retrieval": True, "strict_output": True}
 
 
 def test_build_agent_switches(wiring, monkeypatch):
@@ -142,7 +144,7 @@ def test_build_agent_switches(wiring, monkeypatch):
     monkeypatch.setenv("ANSWER_PROMPT", "v2")
     _, prompt, _ = runtime.build_agent(None, timeout_s=60, judge=False, mcp=False)
     assert prompt["version"] == "v2" and seen["deps"].judge is None and seen["deps"].fetch_tickets is None
-    assert seen["cfg"] == {"timeout_s": 60, "localize_replies": False}
+    assert seen["cfg"] == {"timeout_s": 60, "localize_replies": False, "adaptive_retrieval": False, "strict_output": False}
 
 
 def test_default_vlm_model_is_the_instruct_one(wiring):
@@ -166,3 +168,16 @@ def test_val_mrr_counts_ties_against_the_model():
 
     groups = [("q", ["pos", "n1", "n2"])]
     assert finetune.val_mrr(Const(), Tok(), groups, 8) == pytest.approx(1 / 3)  # all equal: positive ranked last
+
+
+def test_groq_defaults_to_claim_judge_and_allows_a_separate_model(wiring, monkeypatch):
+    runtime, seen = wiring
+    monkeypatch.setenv("GROQ_JUDGE_MODEL", "judge-only-model")
+    captured = []
+    monkeypatch.setattr(runtime, "make_claim_judge", lambda client, model, prompt: captured.append((model, prompt["version"])) or (lambda *a: None))
+    runtime.build_agent(None, backend="groq")
+    assert captured == [("judge-only-model", "v3")]
+    assert seen["deps"].claim_judge is not None and seen["deps"].judge is None
+    assert seen["cfg"]["strict_output"] is True
+    runtime.build_agent(None, backend="groq", judge=False)
+    assert len(captured) == 1 and seen["deps"].claim_judge is None

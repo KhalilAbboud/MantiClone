@@ -131,3 +131,17 @@ def test_run_request_returns_the_model_calls_made_during_the_run(monkeypatch, tm
     monkeypatch.setattr(s, "run_agent", lambda *a, **k: timing.record(SimpleNamespace(prompt_eval_count=10)) or out)
     r = s.run_request("Question ?", USER, AuditLog(tmp_path / "a.jsonl"))
     assert [c["prompt_tokens"] for c in r["calls"]] == [10]
+
+
+def test_groq_requests_enable_semantic_judge_unless_explicitly_disabled(monkeypatch, tmp_path):
+    import contextlib
+    out = {"final": AnswerOut(status="insufficient_evidence", answer="x"), "trace": [], "llm_calls": 0, "evidence": []}
+    seen = []
+    monkeypatch.setattr(s, "connect", lambda: contextlib.nullcontext("conn"))
+    monkeypatch.setattr(s, "build_agent", lambda conn, t, judge, backend: seen.append((backend, judge)) or ("g", {"version":"v4"}, "m"))
+    monkeypatch.setattr(s, "run_agent", lambda *a, **k: out)
+    audit = AuditLog(tmp_path / "a.jsonl")
+    s.run_request("q", USER, audit, backend="groq")
+    s.run_request("q", USER, audit, backend="groq", judge=False)
+    s.run_request("q", USER, audit, backend="ollama")
+    assert seen == [("groq", True), ("groq", False), ("ollama", False)]

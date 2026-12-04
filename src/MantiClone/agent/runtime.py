@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from ollama import Client
 
 from MantiClone.generation.judge import make_judge_fn
+from MantiClone.generation.claim_review import make_claim_judge
 from MantiClone.generation.synthesize import make_synthesize_fn
 from MantiClone.generation.vision import make_analyze_fn
 from MantiClone.ingest.load import default_embedder
@@ -84,10 +85,19 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
         ocr_fn = None
     # Groq's model has no vision: the photo is then read by OCR alone
     analyze = None if backend == "groq" else make_analyze_fn(client, model, load_prompt("visual_analysis_v1"))
+    v4 = prompt.get("version") == "v4"
+    judge_version = os.environ.get("JUDGE_PROMPT", "v3" if v4 and backend == "groq" else "v2")
+    claim_judge = legacy_judge = None
+    if judge:
+        judge_model = os.environ.get("GROQ_JUDGE_MODEL", model) if backend == "groq" else model
+        if judge_version == "v3" and v4:
+            claim_judge = make_claim_judge(client, judge_model, load_prompt("evidence_check_v3"))
+        else:
+            legacy_judge = make_judge_fn(client, judge_model, load_prompt(f"evidence_check_{judge_version if judge_version != 'v3' else 'v2'}"))
     deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images), analyze,
-                judge=make_judge_fn(client, model, load_prompt(f"evidence_check_{os.environ.get('JUDGE_PROMPT', 'v2')}")) if judge else None,
+                judge=legacy_judge, claim_judge=claim_judge,
                 fetch_tickets=fetch_tickets, ocr=ocr_fn, document_router=route_documents)
     if adaptive_retrieval is None:
         adaptive_retrieval = prompt.get("version") == "v4" and os.environ.get("MAINTIDOC_ADAPTIVE_RETRIEVAL", "1") == "1"
     return build_graph(deps, AgentConfig(timeout_s=timeout_s, localize_replies=prompt.get("version") == "v4",
-                                         adaptive_retrieval=adaptive_retrieval)), prompt, model
+                                         adaptive_retrieval=adaptive_retrieval, strict_output=v4)), prompt, model

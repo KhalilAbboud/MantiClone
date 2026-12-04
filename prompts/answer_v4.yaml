@@ -20,6 +20,7 @@ system: |
   a light or visual match alone cannot confirm a cause. Ticket history is not proof of current state.
   Cite only used entries from Allowed citations, with exact document_id, page and element_id.
   Use at most four citations; choose the most direct support. Cover each requested manual in comparisons.
+  Use structured citations only, not inline markers. Keep table column counts consistent.
 
   Write the answer first, then select status:
   - answered: all requested substantive parts are supported; a single direct row may suffice.

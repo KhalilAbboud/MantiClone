@@ -12,6 +12,7 @@ import re
 
 from .evidence import Evidence
 from .scope import ALIASES
+from .search import normalize
 
 MAX_FACETS = 3
 MAX_CANDIDATES = 24
@@ -33,6 +34,66 @@ _FORMAT = re.compile(r"\s+(?:(?:in|as)\s+(?:a\s+)?(?:table|list|bullet\s+points)
 _JOIN = re.compile(r"\s*(?:[,;](?:\s*(?:and|et)\s+)?|\s+(?:and|et|as well as|ainsi que|versus|vs\.?)\s+)\s*", re.I)
 _WORD = re.compile(r"[^\W_]+(?:[-'][^\W_]+)*", re.UNICODE)
 _ARTICLES = {"the", "a", "an", "of", "for", "to", "in", "le", "la", "les", "un", "une", "de", "du", "des", "d", "l", "pour"}
+
+
+# Broad hardware requirements are often expressed using specific engineering
+# parameters rather than the question's generic vocabulary. These are search
+# hints only, not inferred facts or requirements imposed on the final answer.
+# Match complete facets, never arbitrary mentions (e.g. regulatory compliance).
+_FACET_HINTS = (
+    (("installation requirements", "installation prerequisites", "exigences d'installation",
+      "conditions d'installation", "prerequis d'installation"),
+     "facility requirements rack mounting site preparation clearance",
+     (("rack", "mounting", "baie", "montage"), ("clearance", "degagement"),
+      ("facility", "site preparation", "site"), ("grounding", "grounded", "terre"))),
+    (("power requirements", "electrical requirements", "power supply requirements", "besoins electriques",
+      "exigences electriques", "exigences d'alimentation"),
+     "power supply specifications input voltage frequency current VAC Hz wattage",
+     (("voltage", "vac", "vdc", "volts", "tension"), ("frequency", "hz", "frequence"),
+      ("current", "amperes", "courant"), ("wattage", "watts", "w", "puissance"))),
+    (("environmental constraints", "environmental requirements", "environmental conditions",
+      "contraintes environnementales", "exigences environnementales", "conditions environnementales"),
+     "operating conditions ambient temperature relative humidity altitude airflow",
+     (("temperature", "thermique"), ("humidity", "humidite"),
+      ("altitude", "sea level", "niveau de la mer"), ("airflow", "ventilation", "debit d'air"))),
+)
+
+
+def _hint_key(text: str) -> str:
+    return " ".join(normalize(text).replace("\u2019", "'").split())
+
+
+def refine_facet(part: str) -> str:
+    """Expand a recognized broad facet; never add a search or alter the original question."""
+    key = _hint_key(part)
+    for aliases, terms, _ in _FACET_HINTS:
+        if key in aliases:
+            return f"{part} {terms}"
+    return part
+
+
+def prioritize_facet_hits(query: str, hits: list[Evidence]) -> list[Evidence]:
+    """Stable lexical tie-breaking for expanded facets, within authorized hits.
+
+    Prefer direct rows/passages mentioning concrete parameters over generic
+    matches such as regulatory environmental text. Preserve all candidates,
+    ranks in `why`, and the distinction between direct hits and expansions.
+    This is not claim verification or proof that any requirement is covered.
+    """
+    key = _hint_key(query)
+    groups = next((groups for aliases, terms, groups in _FACET_HINTS
+                   if key in {f"{alias} {terms}".lower() for alias in aliases}), None)
+    if groups is None:
+        return hits
+
+    def rank(e: Evidence):
+        body = _hint_key(" ".join((e.text, " ".join(e.header or ()))))
+        matches = sum(any(re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", body)
+                          for word in group) for group in groups)
+        # Don't label a linked/table/figure expansion as a direct search hit.
+        return (e.why.startswith("retrieved"), matches)
+
+    return sorted(hits, key=rank, reverse=True)
 
 
 def _clean(text: str) -> str:
@@ -64,7 +125,8 @@ def plan_queries(question: str, *, document_ids=()) -> tuple[str, ...]:
     """Return 1 query, or 2-3 focused queries followed by the original.
 
     Mixed-manual questions keep the existing document-balanced retriever.
-    No invented synonyms, new equipment IDs or inferred query topics.
+    Recognized broad hardware facets get bounded terminology hints.
+    No new equipment IDs or inferred query topics.
     """
     if len(document_ids) > 1 or len(question) > 2000:
         return (question,)
@@ -104,7 +166,7 @@ def plan_queries(question: str, *, document_ids=()) -> tuple[str, ...]:
     # Never silently drop extra requirements. Group overflow in the last facet.
     if len(parts) > MAX_FACETS:
         parts = parts[:MAX_FACETS - 1] + ["; ".join(parts[MAX_FACETS - 1:])]
-    return (*parts, question)
+    return (*(refine_facet(part) for part in parts), question)
 
 
 def evidence_key(e: Evidence) -> tuple[str, str]:

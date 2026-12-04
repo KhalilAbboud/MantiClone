@@ -31,6 +31,9 @@ class AgentState(TypedDict, total=False):
     guard_notes: list[str]  # untrusted items dropped by the injection guard; shown to the operator
     mcp_error: str | None  # why the MCP enrichment failed; shown to the operator, never silent
     draft: AnswerOut | None
+    claim_reviews: list[dict]  # one entry per completed claim review
+    review_errors: list[str]  # invalid review contracts (one extra review allowed per request)
+    repair_topics: list[str]  # bounded retrieval hints, not instructions
     judge_notes: list[str]  # claims the automatic check could not confirm: advisory, may be false alarms
     final: AnswerOut
     trace: Annotated[list[str], operator.add]  # node names in the order they ran

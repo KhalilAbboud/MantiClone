@@ -7,6 +7,7 @@ import time
 from MantiClone.agent.graph import run_agent
 from MantiClone.generation import synthesize as syn
 from MantiClone.generation.schema import AnswerOut
+from MantiClone.generation.claim_review import ClaimReview, UnitReview
 
 USER = {"id": "trace", "groups": ["maintenance"]}
 
@@ -19,7 +20,11 @@ class Tap:
 
     def chat(self, **kw):
         t0 = time.time()
-        record = {"messages": kw.get("messages") or [], "schema": bool(kw.get("format"))}
+        schema = kw.get("format") or {}
+        title = schema.get("title", "") if isinstance(schema, dict) else ""
+        record = {"messages": kw.get("messages") or [], "schema": bool(schema),
+                  "kind": "claim review" if title in ("ClaimReview", "UnitReview") else ("legacy review" if title == "JudgeOut" else "synthesis"),
+                  "model": kw.get("model")}
         try:
             res = self._client.chat(**kw)
         except Exception as e:
@@ -40,8 +45,20 @@ def run_trace(graph, tap: Tap, question: str, equipment: str | None = None) -> d
     return {"question": question, "out": out, "calls": list(tap.calls)}
 
 
-def _parse(content: str) -> str:
+def _parse(content: str, kind="synthesis") -> str:
     try:
+        if kind == "claim review":
+            # Keep parsing historical claim-review traces as well as the numbered protocol.
+            try:
+                review = UnitReview.model_validate_json(content)
+                return f"OK units={len(review.units)} missing={len(review.missing)}"
+            except ValueError:
+                review = ClaimReview.model_validate_json(content)
+                return f"OK claims={len(review.claims)} missing={len(review.missing)}"
+        if kind == "legacy review":
+            from MantiClone.generation.judge import JudgeOut
+            review = JudgeOut.model_validate_json(content)
+            return f"OK citation verdicts={len(review.verdicts)}"
         return f"OK status={AnswerOut.model_validate_json(content or '').status}"
     except Exception as e:  # shown, not raised: this is a diagnostic
         return "INVALID " + " ".join(str(e).split())[:140]
@@ -55,7 +72,8 @@ def render(trace: dict) -> str:
     synthesis_reached = "synthesize" in out["trace"]
     shown = {(e.document_id, e.element_id) for e in (syn.shown_evidence(evidence) if packet is None else packet)} if synthesis_reached else set()
     budget = out.get("context_budget")
-    rejected = bool(calls and calls[-1].get("error"))
+    synthesis_calls = [c for c in calls if c.get("kind", "synthesis") == "synthesis"]
+    rejected = bool(synthesis_calls and synthesis_calls[-1].get("error"))
     cut = [e for e in evidence if (e.document_id, e.element_id) not in shown]
     lines = [f"QUESTION: {trace['question']}",
              f"PATH: {' > '.join(out['trace'])} | final status: {final.status} | model calls: {len(calls)} | retries: {out.get('retries', 0)}",
@@ -99,9 +117,10 @@ def render(trace: dict) -> str:
                                                 "completion_tokens": getattr(res, "eval_count", None)}
         sys_chars = sum(len(m["content"]) for m in c["messages"] if m["role"] == "system")
         usr_chars = sum(len(m["content"]) for m in c["messages"] if m["role"] != "system")
-        parsed = _parse(content)
+        kind = c.get("kind", "synthesis")
+        parsed = _parse(content, kind)
         technical = technical or parsed.startswith("INVALID") or reason == "length"
-        lines += [f"MODEL CALL {n} ({c['seconds']:.1f}s): finish_reason={reason} | usage={usage} | schema sent={c['schema']}",
+        lines += [f"MODEL CALL {n} ({c['seconds']:.1f}s): finish_reason={reason} | usage={usage} | schema sent={c['schema']} | stage={kind} | model={c.get('model', '-')}",
                   f"  prompt: system {sys_chars} chars + user {usr_chars} chars | output {len(content)} chars",
                   f"  output head: {content[:200]!r}", f"  output tail: {content[-120:]!r}", f"  parse: {parsed}"]
     notes = []
@@ -114,8 +133,8 @@ def render(trace: dict) -> str:
         notes.append(f"{len(cut)} of {len(evidence)} retrieved sources {detail} ({', '.join(e.element_id for e in cut)})")
     if rejected:
         notes.append("the last request was rejected by the model provider; its selected sources were not verified")
-    if budget and calls:
-        usage = getattr(calls[-1]["res"], "usage", None) or {}
+    if budget and synthesis_calls:
+        usage = getattr(synthesis_calls[-1]["res"], "usage", None) or {}
         actual = usage.get("prompt_tokens")
         if isinstance(actual, int) and actual > budget["prompt_limit"]:
             notes.append(f"actual Groq prompt ({actual} tokens) exceeded the estimated limit; lower GROQ_PROMPT_TOKENS")
@@ -127,6 +146,18 @@ def render(trace: dict) -> str:
         notes.append("a first model output was unusable and the retry produced the final answer")
     if final.status in ("answered", "partial") and cut:
         notes.append("the answer was written without part of the evidence it was meant to use")
+    if out.get("review_errors"):
+        lines.append("REVIEW CONTRACT ERRORS:")
+        lines.extend(f"  - {error}" for error in out["review_errors"])
+    reviews = out.get("claim_reviews") or []
+    if reviews:
+        lines.append("CLAIM REVIEWS:")
+        for i, review in enumerate(reviews, 1):
+            lines.append(f"  Review {i}: {len(review['claims'])} claims; missing={review['missing'] or '-'}")
+            for claim in review['claims']:
+                lines.append(f"    [{claim['verdict']}] {claim['claim']} | {', '.join(claim['sources']) or '-'} | {claim['reason']}")
+    if "judge_enabled" in trace:
+        lines.append("SEMANTIC JUDGE: " + ("enabled" if trace["judge_enabled"] else "disabled (structural checks only)"))
     if trace.get("prompt"):
         lines.insert(1, f"PROMPT: {trace['prompt']}")
     lines += ["DIAGNOSIS:"] + [f"  - {x}" for x in notes or ["nothing abnormal in the mechanics (judge the content itself)"]]
@@ -148,6 +179,7 @@ def main(argv=None):
     ap.add_argument("--backend", default="ollama", choices=["ollama", "groq"])
     ap.add_argument("--equipment")
     ap.add_argument("--no-mcp", action="store_true")
+    ap.add_argument("--judge", action="store_true", help="Enable semantic verification and bounded repair")
     ap.add_argument("--single-retrieval", action="store_true", help="Disable decomposition for a controlled baseline")
     a = ap.parse_args(argv)
     load_dotenv()
@@ -161,10 +193,11 @@ def main(argv=None):
 
     runtime.make_client = tapped
     with connect() as conn:
-        graph, prompt, _ = runtime.build_agent(conn, judge=False, mcp=not a.no_mcp, backend=a.backend,
+        graph, prompt, _ = runtime.build_agent(conn, judge=a.judge, mcp=not a.no_mcp, backend=a.backend,
                                                 adaptive_retrieval=False if a.single_retrieval else None)
         trace = run_trace(graph, taps[0], a.question, a.equipment)
         trace["prompt"] = prompt["version"]
+        trace["judge_enabled"] = a.judge
         print(render(trace))
 
 

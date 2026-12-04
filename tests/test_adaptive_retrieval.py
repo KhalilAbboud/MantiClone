@@ -13,12 +13,16 @@ from MantiClone.agent.groq_compat import GroqBudget, estimate_prompt_tokens
 from MantiClone.generation.schema import AnswerOut, Citation
 from MantiClone.generation.synthesize import Synthesis
 from MantiClone.retrieval.evidence import Evidence
-from MantiClone.retrieval.planning import balanced_seed, evidence_key, merge_results, plan_queries
+from MantiClone.retrieval.planning import balanced_seed, evidence_key, merge_results, plan_queries, prioritize_facet_hits, refine_facet
 from MantiClone.retrieval.scope import PRIMARY, SECONDARY, route_documents
 
 USER = {"id": "test", "groups": ["maintenance"]}
 Q = "Explain the installation requirements, power requirements and environmental constraints of the Brocade G620."
-PARTS = ("installation requirements", "power requirements", "environmental constraints", Q)
+INSTALL_HINT = "facility requirements rack mounting site preparation clearance"
+POWER_HINT = "power supply specifications input voltage frequency current VAC Hz wattage"
+ENV_HINT = "operating conditions ambient temperature relative humidity altitude airflow"
+PARTS = (f"installation requirements {INSTALL_HINT}", f"power requirements {POWER_HINT}",
+         f"environmental constraints {ENV_HINT}", Q)
 PROMPT = yaml.safe_load((Path(__file__).parents[1] / "prompts/answer_v4.yaml").read_text(encoding="utf-8"))
 
 
@@ -30,7 +34,7 @@ def ev(eid, text="Technical manual fact.", doc=PRIMARY, why="retrieved #1", face
     (Q, PARTS[:-1]),
     ("Compare the system status LED and port status LEDs in a table.", ("system status LED", "port status LEDs")),
     ("What is the difference between the system status LED and the port status LEDs?", ("system status LED", "port status LEDs")),
-    ("Quelles sont les exigences d’installation, les besoins électriques et les contraintes environnementales du Brocade G620 ?", ("exigences d’installation", "besoins électriques", "contraintes environnementales")),
+    ("Quelles sont les exigences d’installation, les besoins électriques et les contraintes environnementales du Brocade G620 ?", (f"exigences d’installation {INSTALL_HINT}", f"besoins électriques {POWER_HINT}", f"contraintes environnementales {ENV_HINT}")),
     ("Comparez le voyant système et les voyants de port dans un tableau.", ("voyant système", "voyants de port")),
     ("What are the temperature, humidity and altitude limits?", ("temperature limits", "humidity limits", "altitude limits")),
     ("What is MPIO? What is a WWPN?", ("What is MPIO", "What is a WWPN")),
@@ -229,3 +233,38 @@ def test_runtime_enables_v4_and_historical_opt_out(monkeypatch):
     assert config().adaptive_retrieval and not config(adaptive_retrieval=False).adaptive_retrieval
     monkeypatch.setenv("MAINTIDOC_ADAPTIVE_RETRIEVAL","0"); assert not config().adaptive_retrieval
     monkeypatch.delenv("MAINTIDOC_ADAPTIVE_RETRIEVAL");monkeypatch.setenv("ANSWER_PROMPT","v3");assert not config().adaptive_retrieval
+
+
+@pytest.mark.parametrize("phrase, expected", [
+    ("electrical requirements", f"electrical requirements {POWER_HINT}"),
+    ("conditions environnementales", f"conditions environnementales {ENV_HINT}"),
+    ("installation prerequisites", f"installation prerequisites {INSTALL_HINT}"),
+    ("environmental regulatory requirements", "environmental regulatory requirements"),
+    ("power requirements of the controller", "power requirements of the controller"),
+])
+def test_refinement_is_bounded_to_explicit_broad_facets(phrase, expected):
+    assert refine_facet(phrase) == expected
+
+
+def test_expanded_facet_prioritizes_operating_parameters_not_regulations():
+    compliance = ev("LAW", "Environmental regulatory directives and waste handling.")
+    temp = ev("TEMP", "Ambient temperature and relative humidity limits.", why="retrieved #3")
+    altitude = ev("ALT", "Altitude (above sea level).", why="retrieved #4")
+    expansion = ev("EXTRA", "Temperature, humidity, altitude and airflow.", why="row of the same table")
+    hits = [compliance, expansion, altitude, temp]
+    ranked = prioritize_facet_hits(PARTS[2], hits)
+    assert [e.element_id for e in ranked] == ["TEMP", "ALT", "LAW", "EXTRA"]
+    assert ranked[0].why == "retrieved #3" and hits[0] == compliance
+    assert prioritize_facet_hits("environmental regulatory requirements", hits) == hits
+
+
+def test_graph_reranks_only_targeted_facets_before_merging():
+    def retrieve(q, groups, **kw):
+        if q == PARTS[2]:
+            return [ev("LAW", "Environmental regulatory compliance"),
+                    ev("TEMP", "Ambient temperature and humidity", why="retrieved #2")]
+        return [ev("A")]
+    out = run(retrieve)
+    assert out["retrieval_queries"][2]["keys"] == [(PRIMARY,"TEMP"), (PRIMARY,"LAW")]
+    assert [e.element_id for e in out["evidence"]][:2] == ["A", "TEMP"]
+    assert out["llm_calls"] == 1
