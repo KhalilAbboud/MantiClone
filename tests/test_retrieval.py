@@ -29,28 +29,22 @@ def test_tsquery_strips_accents_and_stopwords_but_keeps_codes():
     assert build_tsquery("Que est le ?") is None
 
 
-def test_gold_ids_exist_in_database():
-    """Every gold id in qa_set.jsonl must be a real element, or the metrics are meaningless."""
+def test_gold_ids_exist_in_database(isolated_index_conn, tmp_path):
+    """Historical SAN gold IDs must resolve in their own indexed corpus, not the live Brocade index."""
     import json
 
-    import psycopg
-    from dotenv import load_dotenv
+    from MantiClone.ingest.load import load_pdf
 
-    from MantiClone.ingest.load import connect
-
-    load_dotenv()
-    if not os.environ.get("DATABASE_URL"):
-        pytest.skip("DATABASE_URL not set")
-    try:
-        conn = connect()
-    except psycopg.OperationalError:
-        pytest.skip("database not reachable")
-    with conn:
-        have = {r[0] for r in conn.execute("SELECT element_id FROM elements")}
+    pdf = Path("data/raw/Manuel_Maintenance_SAN_Projet_Integrateur.pdf")
+    if not pdf.exists():
+        pytest.skip("needs the legacy SAN manual in data/raw")
+    conn = isolated_index_conn
+    load_pdf(conn, pdf, lambda texts: np.ones((len(texts), 384), dtype=np.float32), tmp_path / "figs")
+    have = {r[0] for r in conn.execute(
+        "SELECT element_id FROM elements WHERE document_id=%s", ("SAN-MAN-001",)).fetchall()}
     qa = [json.loads(l) for l in Path("eval/qa_set.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert qa and have, "legacy evaluation set and index must not be empty"
     missing = {g for q in qa for g in q["gold"]} - have
-    if not have:
-        pytest.skip("nothing loaded yet")
     assert not missing, f"gold ids not in DB: {sorted(missing)}"
 
 

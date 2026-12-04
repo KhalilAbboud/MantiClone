@@ -15,6 +15,7 @@ from MantiClone.generation.schema import AnswerOut
 from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Synthesis, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.search import normalize
+from MantiClone.retrieval.scope import DocumentScope, equipment_documents
 
 from .guard import filter_evidence, filter_observations, filter_tickets
 from .photo_match import best_match, tokens
@@ -73,6 +74,7 @@ class Deps:
     judge: Callable[[AnswerOut, list[Evidence]], JudgeOut] | None = None  # None = structural check only
     fetch_tickets: Callable[[str, dict], list[dict]] | None = None  # (equipment_id, user_dict) -> tickets
     ocr: Callable[[bytes], str] | None = None  # photo -> text printed on it
+    document_router: Callable[[str, str | None, dict | None], DocumentScope] | None = None
 
 
 def alarm_codes(text) -> set[str]:
@@ -171,7 +173,19 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                 "uncertainty": "L'image ne correspond à aucun passage ni schéma des documents autorisés."}}
 
     def gate(state: AgentState):
-        return {"trace": ["gate"], "triage": triage(state["question"], state.get("observations"))}
+        decision = triage(state["question"], state.get("observations"))
+        update = {"trace": ["gate"], "triage": decision}
+        if decision is not None or deps.document_router is None:
+            return update  # preserve existing hard stops; their generalization is separate
+        obs, notes = filter_observations(dict(state.get("observations") or {}))
+        route = deps.document_router(state["question"], state.get("equipment_id"), obs)
+        update.update(document_ids=list(route.document_ids), document_route=route.reason,
+                      guard_notes=_notes(state, notes))
+        if route.conflict:
+            update["triage"] = {"kind": "clarify", "question":
+                                "Quel manuel ou modèle d'équipement concerne la demande ?",
+                                "uncertainty": "Les indications d'équipement sont contradictoires."}
+        return update
 
     def escalate(state: AgentState):
         t = state["triage"]
@@ -187,15 +201,24 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def retrieve(state: AgentState):
         code = (state.get("observations") or {}).get("alarm_code")
         query = " ".join(x for x in (state["question"], code, (state.get("photo_text") or "")[:300]) if x)  # the photo's text is a query too
-        kept, notes = filter_evidence(deps.retrieve(query, state["user"]["groups"]))
+        scope = state.get("document_ids")
+        kw = {} if scope is None else {"document_ids": scope}
+        kept, notes = filter_evidence(deps.retrieve(query, state["user"]["groups"], **kw))
+        if scope is not None:
+            # Defence in depth: never forward out-of-scope rows, even from a faulty retriever.
+            kept = [e for e in kept if e.document_id in scope]
         update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": _notes(state, notes)}  # keeps what the photo step noted
-        if notes and not kept:
+        if scope is not None and set(scope) - {e.document_id for e in kept}:
+            # A requested manual may be absent or inaccessible. Do not fall back
+            # to another manual or claim a complete comparison from one side.
+            update.update(evidence=[], feedback="sources pertinentes insuffisantes dans les documents demandés")
+        elif notes and not kept:
             update["feedback"] = "toutes les sources récupérées contenaient des instructions suspectes"
         return update
 
     def enrich_mcp(state: AgentState):
         base = {"trace": ["enrich_mcp"]}
-        if not deps.fetch_tickets:
+        if not deps.fetch_tickets or len(state.get("document_ids") or []) > 1:
             return base
         eq_id = state.get("equipment_id")
         if not eq_id:
@@ -207,6 +230,9 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         eq_id = str(eq_id).strip().upper() if eq_id else None
         if not eq_id or not EQUIPMENT_RE.fullmatch(eq_id):  # photo/model text is untrusted: known formats only
             return base
+        equipment_scope = equipment_documents(eq_id)
+        if equipment_scope and state.get("document_ids") and not set(equipment_scope).issubset(state["document_ids"]):
+            return base  # never attach a legacy asset's history to another manual
         used = state.get("mcp_calls", 0)
         if used >= cfg.max_mcp_calls:
             return {**base, "mcp_error": "budget d'appels MCP atteint"}
@@ -232,8 +258,11 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                 # Reset on every attempt. A preflight rejection must not reuse the previous packet.
                 update.update(shown_evidence=[], context_budget=None, llm_calls=state["llm_calls"])
                 prepared = deps.synthesize.prepare(state["question"], state["evidence"], obs or None, state.get("feedback"))
-                update.update(shown_evidence=prepared.evidence, context_budget=prepared.context_budget,
-                              llm_calls=state["llm_calls"] + 1)
+                update.update(shown_evidence=prepared.evidence, context_budget=prepared.context_budget)
+                scope = state.get("document_ids") or []
+                if set(scope) - {e.document_id for e in prepared.evidence}:
+                    raise PromptTooLong("le contexte ne contient pas toutes les sources documentaires demandées")
+                update["llm_calls"] = state["llm_calls"] + 1
                 update["draft"] = deps.synthesize.generate(prepared)
             else:  # injected synthesis functions use the original evidence contract
                 update["draft"] = deps.synthesize(state["question"], state["evidence"], obs or None,
@@ -258,6 +287,10 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             why = "; ".join(f"{c.citation.element_id} ({c.reason})" for c in bad)
             return {"trace": ["verify"], "draft": None, "feedback": f"citations invalides : {why}"}
         draft = trim_citations(draft, state["evidence"], cfg.max_citations)  # after validation, before the judge
+        scope = set(state.get("document_ids") or [])
+        if len(scope) > 1 and scope - {c.document_id for c in draft.citations}:
+            return {"trace": ["verify"], "draft": None,
+                    "feedback": "la réponse comparative doit citer chaque manuel demandé"}
         if deps.judge is None:
             return {"trace": ["verify"], "draft": draft}
         if reason := out_of_budget(state):  # citations cannot be checked in time: do not answer unchecked
@@ -271,12 +304,18 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             return {**update, "draft": None, "no_retry": True,
                     "feedback": f"vérification des citations impossible ({detail})"}
         new_draft, why = apply_verdicts(draft, verdict, cfg.block_on_unsupported_claims)
+        if new_draft is not None and len(scope) > 1 and scope - {c.document_id for c in new_draft.citations}:
+            new_draft, why = None, "la vérification ne soutient pas chaque manuel demandé"
         return {**update, "draft": new_draft, "feedback": why, "judge_notes": verdict.unsupported_claims}
 
     def retry(state: AgentState):
         return {"trace": ["retry"], "retries": state["retries"] + 1}
 
     def respond(state: AgentState):
+        if len(state.get("document_ids") or []) > 1:
+            # A comparison is not an incident on one asset. No cross-manual ticket.
+            return {"trace": ["respond"], "equipment_id": None,
+                    "final": state["draft"].model_copy(update={"proposed_ticket": None})}
         return {"trace": ["respond"], "final": state["draft"]}
 
     def abstain(state: AgentState):

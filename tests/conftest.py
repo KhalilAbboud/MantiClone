@@ -31,3 +31,25 @@ def ticket_db_url():
 def test_db_url(ticket_db_url):
     """Same dedicated test database, under a name that fits non-ticket tests."""
     return ticket_db_url
+
+
+@pytest.fixture
+def isolated_index_conn(test_db_url):
+    """Index fixtures must not depend on (or modify) the live corpus.
+
+    test_db_url enforces a dedicated *_test database. Only the transaction sees
+    an empty index; its pre-existing rows are restored even if a test fails.
+    """
+    import psycopg
+    from pgvector.psycopg import register_vector
+
+    conn = psycopg.connect(test_db_url)
+    try:
+        register_vector(conn)
+        conn.execute("DELETE FROM documents")
+        yield conn
+    finally:
+        try:
+            conn.rollback()
+        finally:
+            conn.close()

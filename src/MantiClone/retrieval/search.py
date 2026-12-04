@@ -27,32 +27,40 @@ def build_tsquery(question: str) -> str | None:
     return " | ".join(tokens) if tokens else None
 
 
-def dense_keys(conn: psycopg.Connection, query_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[tuple[str, str]]:
+def _document_filter(document_ids):
+    # None is the legacy unscoped API. An explicitly empty scope matches nothing.
+    return ("", ()) if document_ids is None else (" AND e.document_id = ANY(%s)", (list(document_ids),))
+
+
+def dense_keys(conn: psycopg.Connection, query_vec, k: int = 10, groups=DEFAULT_GROUPS, *, document_ids=None) -> list[tuple[str, str]]:
     """(document_id, element_id): element ids are unique per document only."""
+    scope, args = _document_filter(document_ids)
     rows = conn.execute(
         "SELECT e.document_id, e.element_id FROM text_embeddings t JOIN elements e ON e.id = t.element_pk "
-        "WHERE e.acl_groups && %s ORDER BY t.embedding <=> %s LIMIT %s",
-        (groups, query_vec, k)).fetchall()
+        "WHERE e.acl_groups && %s" + scope + " ORDER BY t.embedding <=> %s LIMIT %s",
+        (groups, *args, query_vec, k)).fetchall()
     return [(r[0], r[1]) for r in rows]
 
 
-def image_keys(conn: psycopg.Connection, text_vec, k: int = 10, groups=DEFAULT_GROUPS) -> list[tuple[str, str]]:
+def image_keys(conn: psycopg.Connection, text_vec, k: int = 10, groups=DEFAULT_GROUPS, *, document_ids=None) -> list[tuple[str, str]]:
     """Figures ranked by CLIP similarity between the question (text_vec, from the CLIP text encoder) and the picture."""
+    scope, args = _document_filter(document_ids)
     rows = conn.execute(
         "SELECT e.document_id, e.element_id FROM image_embeddings i JOIN elements e ON e.id = i.element_pk "
-        "WHERE e.acl_groups && %s ORDER BY i.embedding <=> %s LIMIT %s",
-        (groups, text_vec, k)).fetchall()
+        "WHERE e.acl_groups && %s" + scope + " ORDER BY i.embedding <=> %s LIMIT %s",
+        (groups, *args, text_vec, k)).fetchall()
     return [(r[0], r[1]) for r in rows]
 
 
-def fulltext_keys(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS) -> list[tuple[str, str]]:
+def fulltext_keys(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS, *, document_ids=None) -> list[tuple[str, str]]:
     q = build_tsquery(question)
     if q is None:
         return []
+    scope, args = _document_filter(document_ids)
     rows = conn.execute(
         "SELECT e.document_id, e.element_id FROM elements e, to_tsquery('simple', %s) q "
-        "WHERE e.tsv @@ q AND e.acl_groups && %s ORDER BY ts_rank(e.tsv, q) DESC LIMIT %s",
-        (q, groups, k)).fetchall()
+        "WHERE e.tsv @@ q AND e.acl_groups && %s" + scope + " ORDER BY ts_rank(e.tsv, q) DESC LIMIT %s",
+        (q, groups, *args, k)).fetchall()
     return [(r[0], r[1]) for r in rows]
 
 

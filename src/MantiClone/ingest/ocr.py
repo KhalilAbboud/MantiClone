@@ -85,14 +85,16 @@ def tesseract_ocr(lang: str = DEFAULT_LANG, passes=PASSES):
     return ocr, f"tesseract{version}-{lang}-" + "-".join(f"p{p}x{s}" for p, s in passes)
 
 
-def run(conn, ocr_fn, embed=None, engine: str = "ocr", cache_dir=CACHE_DIR, commit: bool = False) -> dict:
+def run(conn, ocr_fn, embed=None, engine: str = "ocr", cache_dir=CACHE_DIR, commit: bool = False, *, document_id: str | None = None) -> dict:
     """Returns counts: read (OCR ran), cached (cache file reused), skipped (already up to date), empty (no text found)."""
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     counts = {"read": 0, "cached": 0, "skipped": 0, "empty": 0}
     engine_tag = re.sub(r"\W+", "_", engine)
+    scope = "" if document_id is None else " AND document_id=%s"
+    args = () if document_id is None else (document_id,)
     rows = conn.execute("SELECT id, element_id, page, text, image_path, meta FROM elements "
-                        "WHERE modality='figure' ORDER BY id").fetchall()
+                        "WHERE modality='figure'" + scope + " ORDER BY id", args).fetchall()
     for pk, eid, page, text, image_path, meta in rows:
         image = Path(image_path).read_bytes()
         key = f"{hashlib.sha256(image).hexdigest()[:16]}.{engine_tag}.c{CLEAN_VERSION}"

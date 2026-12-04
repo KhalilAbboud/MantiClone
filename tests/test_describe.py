@@ -1,4 +1,3 @@
-import os
 import zlib
 from pathlib import Path
 
@@ -6,36 +5,24 @@ import numpy as np
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
-from dotenv import load_dotenv  # noqa: E402
 
 from types import SimpleNamespace  # noqa: E402
 
 from MantiClone.ingest.describe import ollama_describer, run  # noqa: E402
 from MantiClone.ingest.extract import extract_pdf  # noqa: E402
-from MantiClone.ingest.load import connect, load_pdf  # noqa: E402
+from MantiClone.ingest.load import load_pdf  # noqa: E402
 
 PDF = Path("data/raw/Manuel_Maintenance_SAN_Projet_Integrateur.pdf")
-load_dotenv()
 
 
 def fake_embed(texts):
     return np.array([np.random.default_rng(zlib.crc32(t.encode())).random(384) for t in texts], dtype=np.float32)
 
 
-@pytest.fixture
-def conn():
-    if not (PDF.exists() and os.environ.get("DATABASE_URL")):
-        pytest.skip("needs the manual in data/raw and DATABASE_URL")
-    try:
-        c = connect()
-    except psycopg.OperationalError:
-        pytest.skip("database not reachable")
-    yield c
-    c.rollback()  # nothing from these tests is ever committed
-    c.close()
-
-
-def test_descriptions_are_generated_once_cached_and_kept_out_of_text(conn, tmp_path):
+def test_descriptions_are_generated_once_cached_and_kept_out_of_text(isolated_index_conn, tmp_path):
+    if not PDF.exists():
+        pytest.skip("needs the legacy SAN manual in data/raw")
+    conn = isolated_index_conn
     doc_id, rev, els = extract_pdf(PDF, tmp_path / "figs")
     n_figs = sum(e.modality == "figure" for e in els)
     conn.execute("DELETE FROM documents WHERE document_id=%s AND revision=%s", (doc_id, rev))

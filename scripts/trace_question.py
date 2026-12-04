@@ -71,7 +71,9 @@ def render(trace: dict) -> str:
         elif packet is not None and not calls:
             cut_label = "NOT SENT: preflight rejected the request"
         mark = ("in rejected request" if rejected else "shown") if (e.document_id, e.element_id) in shown else cut_label
-        lines.append(f"  {i:>2} {e.element_id:<14} {e.modality:<9} p{e.page:<3} {len(e.text):>5} chars  ({e.why})  [{mark}]")
+        lines.append(f"  {i:>2} {e.document_id}/{e.element_id:<14} {e.modality:<9} p{e.page:<3} {len(e.text):>5} chars  ({e.why})  [{mark}]")
+    if out.get("document_ids") is not None:
+        lines.insert(2, f"DOCUMENT SCOPE: {', '.join(out['document_ids']) or 'none'} ({out.get('document_route', '-')})")
     technical = False
     for n, c in enumerate(calls, 1):
         res = c["res"]

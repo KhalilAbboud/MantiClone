@@ -15,6 +15,7 @@ from MantiClone.mcp_server.auth import mint_auth_token, secret_from_env
 from MantiClone.ingest.describe import DEFAULT_VLM_MODEL
 
 from MantiClone.retrieval.clip import text_encoder
+from MantiClone.retrieval.scope import route_documents
 
 from MantiClone.ingest.ocr import tesseract_ocr
 
@@ -85,5 +86,5 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
     analyze = None if backend == "groq" else make_analyze_fn(client, model, load_prompt("visual_analysis_v1"))
     deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images), analyze,
                 judge=make_judge_fn(client, model, load_prompt(f"evidence_check_{os.environ.get('JUDGE_PROMPT', 'v2')}")) if judge else None,
-                fetch_tickets=fetch_tickets, ocr=ocr_fn)
+                fetch_tickets=fetch_tickets, ocr=ocr_fn, document_router=route_documents)
     return build_graph(deps, AgentConfig(timeout_s=timeout_s)), prompt, model

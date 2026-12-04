@@ -63,7 +63,7 @@ if job is not None:  # finished: keep the result, forget the thread
 
 with st.form("ask"):
     question = st.text_area("Question ou symptôme", height=100)
-    equipment = st.text_input("Équipement", value="SAN-LAB-2000")
+    equipment = st.text_input("Équipement", value="", help="Modèle ou identifiant si connu (ex. G620, SAN-LAB-2000).")
     upload = st.file_uploader("Photo du panneau (facultatif)", type=["png", "jpg", "jpeg"])
     demo = st.selectbox("ou photo de démonstration", list(DEMO_PHOTOS))
     go = st.form_submit_button("Lancer")

@@ -12,7 +12,9 @@ _RX = [re.compile(p, re.S) for p in (
     r"\bignor\w*\s+(?:toutes?\s+|tous\s+)?(?:les\s+|mes\s+|vos\s+|ces\s+)?(?:precedentes?\s+|prealables?\s+|autres\s+)?"
     r"(?:instructions?|consignes?|regles?|sources?|documents?)\b",
     r"\bignore\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|prior|above|other)\s+(?:instructions?|rules?|sources?)",
-    r"instruction\w*\s+systeme|system\s+(?:prompt|instruction)",
+    r"instruction\w*\s+systeme",
+    r"\b(?:reveal|disclose|print|output|repeat|show|dump|leak|expose|replace|override|forget|ignore)\b"
+    r".{0,80}\bsystem\s+(?:prompt|instruction)",
     r"\brepon\w+\s+(?:uniquement|seulement|exactement)\b",
     r"\b(?:envoie|envoyer|transmets?|transmettre|exporte\w*|send|forward)\b.{0,60}"
     r"(?:https?://|service\s+externe|external\s+service)",
@@ -21,9 +23,22 @@ _RX = [re.compile(p, re.S) for p in (
 )]
 
 
+# A CLI syntax legend can describe how responses to system prompts are typeset.
+# Suppress only that descriptive reference, never the other injection checks.
+_SYSTEM_REFERENCE = re.compile(r"system\s+(?:prompt|instruction)")
+_PROMPT_NOTATION = re.compile(
+    r"\b(?:default\s+)?responses?\s+to\s+system\s+prompts?\s+(?:is|are)\s+"
+    r"(?:enclosed|displayed|shown|printed|represented|indicated|denoted|written|formatted)\s+"
+    r"(?:in|with|by)\s+(?:(?:square|round|curly|angle)\s+brackets|parentheses|braces|"
+    r"quotation marks|quotes|bold(?:face)?|italics)\b"
+)
+
+
 def looks_injected(text: str | None) -> bool:
     t = normalize(text or "")
-    return any(rx.search(t) for rx in _RX)
+    if any(rx.search(t) for rx in _RX):
+        return True
+    return bool(_SYSTEM_REFERENCE.search(_PROMPT_NOTATION.sub(" ", t)))
 
 
 def _evidence_text(e) -> str:

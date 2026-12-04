@@ -36,13 +36,16 @@ def _evidence(row, why: str) -> Evidence:
 
 
 def select_evidence(conn: psycopg.Connection, ranked: list, k: int = 5, max_items: int = 8,
-                    max_figures: int = 2, table_extra: int = 4, max_table_rows: int = 6, groups=DEFAULT_GROUPS) -> list[Evidence]:
+                    max_figures: int = 2, table_extra: int = 4, max_table_rows: int = 6, groups=DEFAULT_GROUPS, *,
+                    document_ids=None) -> list[Evidence]:
     """Retrieved elements always come first; expansions fill the remaining budget in a fixed order.
     `ranked` holds (document_id, element_id) keys; a bare element id is still accepted (first match)."""
     top = ranked[:k]
     ids = [x[1] if isinstance(x, tuple) else x for x in top]
-    found = conn.execute(f"SELECT {COLS} FROM elements WHERE element_id = ANY(%s) AND acl_groups && %s ORDER BY id",
-                         (ids, groups)).fetchall()
+    scope = "" if document_ids is None else " AND document_id = ANY(%s)"
+    args = () if document_ids is None else (list(document_ids),)
+    found = conn.execute(f"SELECT {COLS} FROM elements WHERE element_id = ANY(%s) AND acl_groups && %s"
+                         + scope + " ORDER BY id", (ids, groups, *args)).fetchall()
     by_key = {(r[1], r[0]): r for r in found}
     by_id: dict[str, tuple] = {}
     for r in found:
