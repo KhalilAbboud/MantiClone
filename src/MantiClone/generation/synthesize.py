@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 
+from MantiClone.agent.groq_compat import estimate_prompt_tokens
 from MantiClone.retrieval.evidence import Evidence
 
 from .schema import AnswerOut, answer_schema
@@ -25,7 +27,7 @@ def _safe(text: str) -> str:
     return text.replace("</source", "<\\/source").replace("<source", "<\\source")
 
 
-def format_sources(evidence: list[Evidence], max_chars: int = MAX_SOURCE_CHARS) -> list[tuple[Evidence, str]]:
+def format_sources(evidence: list[Evidence], max_chars: int | None = MAX_SOURCE_CHARS) -> list[tuple[Evidence, str]]:
     kept, used = [], 0
     for e in evidence:
         body = _safe(e.text)
@@ -41,7 +43,7 @@ def format_sources(evidence: list[Evidence], max_chars: int = MAX_SOURCE_CHARS) 
                      f"pas un extrait du manuel :\n{_safe(e.ocr_text)}]")
         block = (f'<source element_id="{e.element_id}" document_id="{e.document_id}" '
                  f'page="{e.page}" type="{e.modality}">\n{body}\n</source>')
-        if kept and used + len(block) > max_chars:
+        if max_chars is not None and kept and used + len(block) > max_chars:
             break
         kept.append((e, block))
         used += len(block)
@@ -87,8 +89,9 @@ def render_system(prompt: dict) -> str:
 
 
 def build_messages(prompt: dict, question: str, evidence: list[Evidence], observations: dict | None,
-                   feedback: str | None, figures: list[tuple[Evidence, bytes]] | None = None) -> list[dict]:
-    kept = format_sources(evidence)
+                   feedback: str | None, figures: list[tuple[Evidence, bytes]] | None = None, *,
+                   packed: list[tuple[Evidence, str]] | None = None) -> list[dict]:
+    kept = format_sources(evidence) if packed is None else packed
     allowed = [{"document_id": e.document_id, "page": e.page, "element_id": e.element_id} for e, _ in kept]
     user = f"Question : {question}\n"
     obs = dict(observations or {})
@@ -112,15 +115,66 @@ def build_messages(prompt: dict, question: str, evidence: list[Evidence], observ
     return [{"role": "system", "content": render_system(prompt)}, message]
 
 
-def make_synthesize_fn(client, model: str, prompt: dict, images: int = 0):
-    schema = answer_schema()
+@dataclass
+class PreparedSynthesis:
+    messages: list[dict]
+    evidence: list[Evidence]
+    context_budget: dict | None = None
 
-    def synthesize(question, evidence, observations, feedback) -> AnswerOut:
-        figures = figure_images(evidence, images) if images else None
-        res = client.chat(model=model, messages=build_messages(prompt, question, evidence, observations, feedback, figures),
-                          format=schema, options={"temperature": 0, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT})
+
+class Synthesis:
+    """Prepare the exact evidence packet once, then generate from that packet.
+
+    The graph keeps this packet for citation validation; the callable interface remains available for
+    standalone callers. Groq clients (including diagnostic wrappers) expose groq_budget(); others
+    retain the historical Ollama source limit and image handling.
+    """
+
+    def __init__(self, client, model: str, prompt: dict, images: int = 0):
+        self.client, self.model, self.prompt, self.images = client, model, prompt, images
+        self.schema = answer_schema()
+
+    def prepare(self, question, evidence, observations, feedback) -> PreparedSynthesis:
+        groq_budget = getattr(self.client, "groq_budget", None)
+        if not callable(groq_budget):
+            packed = format_sources(evidence)
+            figures = figure_images(evidence, self.images) if self.images else None
+            messages = build_messages(self.prompt, question, evidence, observations, feedback, figures, packed=packed)
+            return PreparedSynthesis(messages, [e for e, _ in packed])
+
+        budget = groq_budget()
+
+        def messages_for(packed):
+            return build_messages(self.prompt, question, evidence, observations, feedback, packed=packed)
+
+        kept = []
+        messages = messages_for(kept)
+        estimate = estimate_prompt_tokens(messages, self.schema)
+        if estimate > budget.prompt_limit:
+            raise PromptTooLong(f"Groq : prompt sans sources estimé à {estimate} tokens, limite {budget.prompt_limit}")
+        for candidate in format_sources(evidence, max_chars=None):
+            # Never truncate a source: all displayed citations retain their complete source. A large
+            # candidate must not prevent subsequent, smaller candidates from reaching the model.
+            trial = messages_for([*kept, candidate])
+            trial_estimate = estimate_prompt_tokens(trial, self.schema)
+            if trial_estimate <= budget.prompt_limit:
+                kept.append(candidate)
+                messages, estimate = trial, trial_estimate
+        if evidence and not kept:
+            raise PromptTooLong(f"Groq : aucune source entière ne tient dans le budget de {budget.prompt_limit} tokens")
+        return PreparedSynthesis(messages, [e for e, _ in kept], budget.report(estimate))
+
+    def generate(self, prepared: PreparedSynthesis) -> AnswerOut:
+        try:
+            res = self.client.chat(model=self.model, messages=prepared.messages, format=self.schema,
+                                   options={"temperature": 0, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT})
+        except Exception as e:
+            if prepared.context_budget is not None and getattr(e, "status_code", None) == 413:
+                # Provider limits can differ from our estimate. Never resend the identical oversized request.
+                raise PromptTooLong("Groq : requête refusée (HTTP 413), réduire le budget de contexte") from None
+            raise
         used = getattr(res, "prompt_eval_count", None)  # a cached prefix may be left out of this count: lower bound
-        if isinstance(used, int) and used + NUM_PREDICT > NUM_CTX:
+        if prepared.context_budget is None and isinstance(used, int) and used + NUM_PREDICT > NUM_CTX:
             raise PromptTooLong(f"prompt de {used} tokens pour un contexte de {NUM_CTX}")
         reason = getattr(res, "finish_reason", None) or getattr(res, "done_reason", None)
         if reason == "length":
@@ -130,4 +184,9 @@ def make_synthesize_fn(client, model: str, prompt: dict, images: int = 0):
             raise ValueError("status 'failed' is reserved for the pipeline")
         return out
 
-    return synthesize
+    def __call__(self, question, evidence, observations, feedback) -> AnswerOut:
+        return self.generate(self.prepare(question, evidence, observations, feedback))
+
+
+def make_synthesize_fn(client, model: str, prompt: dict, images: int = 0):
+    return Synthesis(client, model, prompt, images)

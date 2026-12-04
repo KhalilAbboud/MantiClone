@@ -18,6 +18,8 @@ class AgentState(TypedDict, total=False):
     feedback: str | None  # why the last draft was rejected; handed to the next attempt
     triage: dict | None  # gate decision: {"kind": "clarify" | "escalate", ...}
     evidence: list[Evidence]
+    shown_evidence: list[Evidence]  # exact complete sources in the latest synthesis request
+    context_budget: dict | None  # estimated Groq prompt usage and configured reserves; None for Ollama
     equipment_id: str | None  # identified equipment (e.g. SAN-LAB-2000)
     tickets: list[dict] | None  # history or open tickets fetched from MCP
     mcp_calls: int  # MCP calls used for this request (budget: AgentConfig.max_mcp_calls)

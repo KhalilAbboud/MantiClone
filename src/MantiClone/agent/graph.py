@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from MantiClone.generation.citations import check_citations, trim_citations
 from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
-from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, shown_evidence
+from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Synthesis, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.search import normalize
 
@@ -228,8 +228,16 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if state.get("tickets"):
             obs["open_tickets"] = state["tickets"]
         try:
-            update["draft"] = deps.synthesize(state["question"], state["evidence"], obs or None,
-                                              state.get("feedback"))
+            if isinstance(deps.synthesize, Synthesis):
+                # Reset on every attempt. A preflight rejection must not reuse the previous packet.
+                update.update(shown_evidence=[], context_budget=None, llm_calls=state["llm_calls"])
+                prepared = deps.synthesize.prepare(state["question"], state["evidence"], obs or None, state.get("feedback"))
+                update.update(shown_evidence=prepared.evidence, context_budget=prepared.context_budget,
+                              llm_calls=state["llm_calls"] + 1)
+                update["draft"] = deps.synthesize.generate(prepared)
+            else:  # injected synthesis functions use the original evidence contract
+                update["draft"] = deps.synthesize(state["question"], state["evidence"], obs or None,
+                                                  state.get("feedback"))
         except PromptTooLong as e:  # the same prompt would fail again: do not burn a retry on it
             update.update(draft=None, no_retry=True, feedback=f"contexte saturé : {e}")
         except OutputTruncated as e:  # a longer retry under the same limit would be cut again
@@ -242,7 +250,10 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         draft = state["draft"]
         if draft.status != "answered":  # a clarification or an abstention has nothing to cite
             return {"trace": ["verify"]}
-        bad = [c for c in check_citations(draft, shown_evidence(state["evidence"])) if not c.ok]
+        shown = state.get("shown_evidence")
+        if shown is None:  # injected legacy synthesis functions
+            shown = shown_evidence(state["evidence"])
+        bad = [c for c in check_citations(draft, shown) if not c.ok]
         if bad:
             why = "; ".join(f"{c.citation.element_id} ({c.reason})" for c in bad)
             return {"trace": ["verify"], "draft": None, "feedback": f"citations invalides : {why}"}

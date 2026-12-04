@@ -7,11 +7,56 @@ mode plus the schema written into the system message: JSON mode alone guarantees
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import time
+from dataclasses import dataclass
 
 DEFAULT_MAX_TOKENS, DEFAULT_REASONING = 2000, "low"
 MAX_RETRIES, MAX_TOTAL_WAIT = 2, 75.0
+DEFAULT_PROMPT_TOKENS, DEFAULT_REQUEST_TOKENS = 3500, 6000
+REQUEST_HEADROOM = 256
+
+
+def _prepared_messages(messages: list[dict], schema: dict | None) -> list[dict]:
+    """Exactly the text sent to Groq, including the schema; never send images."""
+    messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]
+    return _with_schema(messages, schema) if isinstance(schema, dict) else messages
+
+
+def estimate_prompt_tokens(messages: list[dict], schema: dict | None = None) -> int:
+    """Approximation for English/French technical text, NOT a tokenizer or a hard provider limit.
+
+    Count UTF-8 bytes (roughly 3.5 bytes/token) and lexical/punctuation units, whichever is larger,
+    with extra allowance for server-side chat framing. The trace reports real provider usage too.
+    """
+    prepared = _prepared_messages(messages, schema)
+    text = "\n".join(str(m.get("content", "")) for m in prepared)
+    return max(math.ceil(len(text.encode("utf-8")) / 3.5), len(re.findall(r"\w+|[^\w\s]", text))) + 128 + 8 * len(prepared)
+
+
+@dataclass(frozen=True)
+class GroqBudget:
+    prompt_tokens: int
+    completion_tokens: int
+    request_tokens: int
+
+    @classmethod
+    def from_env(cls):
+        return cls(_int_env("GROQ_PROMPT_TOKENS", DEFAULT_PROMPT_TOKENS),
+                   _int_env("GROQ_MAX_TOKENS", DEFAULT_MAX_TOKENS),
+                   _int_env("GROQ_REQUEST_TOKENS", DEFAULT_REQUEST_TOKENS))
+
+    @property
+    def prompt_limit(self) -> int:
+        return max(0, min(self.prompt_tokens, self.request_tokens - self.completion_tokens - REQUEST_HEADROOM))
+
+    def report(self, estimated: int) -> dict:
+        return {"backend": "groq", "estimated_prompt_tokens": estimated, "prompt_limit": self.prompt_limit,
+                "completion_reserve": self.completion_tokens, "request_limit": self.request_tokens,
+                "headroom": REQUEST_HEADROOM}
+
 
 
 class _Msg:
@@ -56,13 +101,15 @@ class GroqCompat:
                 self._sleep(wait)
                 waited += wait
 
+    def groq_budget(self) -> GroqBudget:
+        return GroqBudget.from_env()
+
     def chat(self, model: str, messages: list[dict], format=None, options=None, **_) -> _ChatResp:
         kwargs = {}
-        messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]  # no vision here: never sent
+        messages = _prepared_messages(messages, format)
         if isinstance(format, dict):
             kwargs["response_format"] = {"type": "json_object"}
-            messages = _with_schema(messages, format)
-        kwargs["max_completion_tokens"] = _int_env("GROQ_MAX_TOKENS", DEFAULT_MAX_TOKENS)  # reasoning tokens count too
+        kwargs["max_completion_tokens"] = self.groq_budget().completion_tokens  # reasoning tokens count too
         if model.startswith("openai/gpt-oss"):
             effort = os.environ.get("GROQ_REASONING", DEFAULT_REASONING).strip().lower()
             kwargs["reasoning_effort"] = effort if effort in ("low", "medium", "high") else DEFAULT_REASONING

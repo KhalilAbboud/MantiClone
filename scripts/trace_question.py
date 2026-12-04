@@ -19,8 +19,15 @@ class Tap:
 
     def chat(self, **kw):
         t0 = time.time()
-        res = self._client.chat(**kw)
-        self.calls.append({"messages": kw.get("messages") or [], "schema": bool(kw.get("format")), "seconds": time.time() - t0, "res": res})
+        record = {"messages": kw.get("messages") or [], "schema": bool(kw.get("format"))}
+        try:
+            res = self._client.chat(**kw)
+        except Exception as e:
+            # Only the exception type/status, never a provider response that may include secrets.
+            self.calls.append({**record, "seconds": time.time() - t0, "res": None,
+                               "error": type(e).__name__, "status_code": getattr(e, "status_code", None)})
+            raise
+        self.calls.append({**record, "seconds": time.time() - t0, "res": res})
         return res
 
     def __getattr__(self, name):
@@ -44,17 +51,34 @@ def render(trace: dict) -> str:
     out, calls = trace["out"], trace["calls"]
     final = out["final"]
     evidence = out.get("evidence") or []
-    shown = {(e.document_id, e.element_id) for e in syn.shown_evidence(evidence)}
+    packet = out.get("shown_evidence")
+    synthesis_reached = "synthesize" in out["trace"]
+    shown = {(e.document_id, e.element_id) for e in (syn.shown_evidence(evidence) if packet is None else packet)} if synthesis_reached else set()
+    budget = out.get("context_budget")
+    rejected = bool(calls and calls[-1].get("error"))
     cut = [e for e in evidence if (e.document_id, e.element_id) not in shown]
     lines = [f"QUESTION: {trace['question']}",
              f"PATH: {' > '.join(out['trace'])} | final status: {final.status} | model calls: {len(calls)} | retries: {out.get('retries', 0)}",
-             f"UNCERTAINTIES: {final.uncertainties or '-'}", f"EVIDENCE ({len(evidence)} items, {len(shown)} shown to the model):"]
+             f"UNCERTAINTIES: {final.uncertainties or '-'}", f"EVIDENCE ({len(evidence)} items, {len(shown)} {'selected for rejected request' if rejected else 'shown to the model'}):"]
+    if budget:
+        lines.append(f"CONTEXT (Groq, estimated): {budget['estimated_prompt_tokens']}/{budget['prompt_limit']} prompt tokens; "
+                     f"completion reserve {budget['completion_reserve']}; request limit {budget['request_limit']}; "
+                     f"headroom {budget['headroom']}")
     for i, e in enumerate(evidence, 1):
-        mark = "shown" if (e.document_id, e.element_id) in shown else f"CUT: over the {syn.MAX_SOURCE_CHARS}-character budget"
+        cut_label = "CUT: over the estimated Groq prompt budget" if budget else f"CUT: over the {syn.MAX_SOURCE_CHARS}-character budget"
+        if not synthesis_reached:
+            cut_label = "NOT SENT: synthesis was not reached"
+        elif packet is not None and not calls:
+            cut_label = "NOT SENT: preflight rejected the request"
+        mark = ("in rejected request" if rejected else "shown") if (e.document_id, e.element_id) in shown else cut_label
         lines.append(f"  {i:>2} {e.element_id:<14} {e.modality:<9} p{e.page:<3} {len(e.text):>5} chars  ({e.why})  [{mark}]")
     technical = False
     for n, c in enumerate(calls, 1):
         res = c["res"]
+        if res is None:
+            technical = True
+            lines.append(f"MODEL CALL {n} ({c['seconds']:.1f}s): error={c['error']} | HTTP status={c['status_code']}")
+            continue
         content = res.message.content or ""
         reason = getattr(res, "finish_reason", None) or getattr(res, "done_reason", None)
         usage = getattr(res, "usage", None) or {"prompt_tokens": getattr(res, "prompt_eval_count", None),
@@ -68,9 +92,17 @@ def render(trace: dict) -> str:
                   f"  output head: {content[:200]!r}", f"  output tail: {content[-120:]!r}", f"  parse: {parsed}"]
     notes = []
     if not evidence:
-        notes.append("retrieval returned nothing for this question")
+        notes.append("retrieval returned nothing for this question" if "retrieve" in out["trace"] else "retrieval was not reached")
     if cut:
-        notes.append(f"{len(cut)} of {len(evidence)} retrieved sources never reached the model ({', '.join(e.element_id for e in cut)})")
+        detail = "omitted from the latest synthesis prompt" if budget else "never reached the model"
+        notes.append(f"{len(cut)} of {len(evidence)} retrieved sources {detail} ({', '.join(e.element_id for e in cut)})")
+    if rejected:
+        notes.append("the last request was rejected by the model provider; its selected sources were not verified")
+    if budget and calls:
+        usage = getattr(calls[-1]["res"], "usage", None) or {}
+        actual = usage.get("prompt_tokens")
+        if isinstance(actual, int) and actual > budget["prompt_limit"]:
+            notes.append(f"actual Groq prompt ({actual} tokens) exceeded the estimated limit; lower GROQ_PROMPT_TOKENS")
     if any((getattr(c['res'], 'finish_reason', None) or getattr(c['res'], 'done_reason', None)) == "length" for c in calls):
         notes.append("an output was cut off (finish_reason=length): the generation budget is too small")
     if final.status == "failed":
