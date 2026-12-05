@@ -1,7 +1,8 @@
-"""Deterministic v4 output checks; no semantic claims are inferred here."""
+"""Deterministic v4 structure checks and narrow explicit-capacity consistency check."""
 import re
 
 from .claim_review import source_key
+from .capacity_checks import capacity_errors
 
 _TABLE_REQUEST = re.compile(r"\b(?:in|as|make|create|provide|using|use)\s+(?:a\s+)?(?:markdown\s+)?table\b|\b(?:sous forme de|dans un|en|fais un|faire un)\s+tableau\b", re.I)
 # Recognize the inline citation convention emitted by the model, including its
@@ -56,7 +57,7 @@ def table_errors(question, answer):
 
 
 def output_errors(question, draft, shown, max_citations=4):
-    errors = table_errors(question, draft.answer)
+    errors = table_errors(question, draft.answer) + capacity_errors(question, draft.answer, shown)
     keys = [source_key(c) for c in draft.citations]
     if len(keys) != len(set(keys)):
         errors.append("Duplicate structured citations.")

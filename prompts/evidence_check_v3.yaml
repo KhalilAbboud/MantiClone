@@ -11,6 +11,8 @@ system: |
   sources; unsupported when any is not established; contradicted when any conflicts. Give exact
   document_id/element_id keys for the supporting or contradicting sources. Do not cite an unrelated
   passage. A supported unit must have at least one source. Headings and formatting provide context.
+  First establish the relevant facts directly from the sources; do not assume the draft is right.
+  Explicit capacity ranges and stated maxima take priority over totals inferred from connectors.
   Check calculations, installed versus maximum, logical versus physical counts and units. A count
   of connectors alone does not establish logical port capacity. If asked how many, the draft must
   state the requested total or explain explicitly why the total cannot be established. Verify

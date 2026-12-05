@@ -88,7 +88,8 @@ def reconstruct_review(result: UnitReview, units: list[str], draft, cited) -> Cl
     if len(ids) != len(units) or set(ids) != set(range(1, len(units) + 1)):
         raise ReviewContractError("review must cover every answer unit exactly once")
     review = ClaimReview(claims=[ClaimVerdict(claim=units[v.unit_id-1], verdict=v.verdict,
-                        sources=v.sources, reason=v.reason) for v in sorted(result.units, key=lambda v: v.unit_id)],
+                        sources=resolve_review_sources(v.sources, cited), reason=v.reason)
+                        for v in sorted(result.units, key=lambda v: v.unit_id)],
                         missing=result.missing)
     try:
         return validate_review(review, draft, cited)
@@ -98,6 +99,27 @@ def reconstruct_review(result: UnitReview, units: list[str], draft, cited) -> Cl
 
 def source_key(e):
     return f"{e.document_id}/{e.element_id}"
+
+
+def resolve_review_sources(sources, cited):
+    """Resolve a bare element ID only inside the exact packet supplied to the judge.
+
+    Qualified keys must match exactly. Never guess when two cited manuals have
+    the same element ID, and never resolve against unseen or merely retrieved data.
+    """
+    allowed = {source_key(e) for e in cited}
+    resolved = []
+    for key in sources:
+        if key in allowed:
+            resolved.append(key)
+        elif "/" not in key:
+            hits = {source_key(e) for e in cited if e.element_id == key}
+            if len(hits) != 1:
+                raise ReviewContractError("unknown or ambiguous source in claim review")
+            resolved.append(next(iter(hits)))
+        else:
+            raise ReviewContractError("unknown source in claim review")
+    return list(dict.fromkeys(resolved))
 
 
 def _normalized(text):
