@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-import re
+import unicodedata
+
+from MantiClone.equipment import asset_id
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -12,9 +14,6 @@ class Citation(BaseModel):
     document_id: str
     page: int
     element_id: str
-
-
-_EQUIPMENT = re.compile(r"(SAN|SW|BAIE)-[A-Z0-9-]{1,40}")
 
 
 class ProposedTicket(BaseModel):
@@ -28,15 +27,17 @@ class ProposedTicket(BaseModel):
     def _no_control_chars(cls, v: str, info) -> str:
         """Shown on the approval screen: no escape sequences, no hidden characters (newlines only in the description)."""
         allowed = "\n\t" if info.field_name == "description" else ""
-        if any((ord(c) < 32 and c not in allowed) or ord(c) == 127 for c in v):
+        if not v.strip():
+            raise ValueError("ticket title and description cannot be blank")
+        if any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} and c not in allowed for c in v):
             raise ValueError("control characters are not allowed in a ticket")
         return v
 
     @field_validator("equipment_id")
     @classmethod
     def _equipment(cls, v: str) -> str:
-        v = v.strip().upper()
-        if not _EQUIPMENT.fullmatch(v):
+        v = asset_id(v)
+        if v is None:
             raise ValueError("unknown equipment id format")
         return v
 

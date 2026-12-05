@@ -7,6 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from MantiClone.equipment import asset_id
 from dotenv import load_dotenv
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import get_default_environment
@@ -149,7 +150,7 @@ def approve_and_create_ticket(
 
 def proposal_is_safe(proposal: Any, known_equipment_id: str | None) -> bool:
     """A proposal is untrusted model output: it may only target the equipment the request is about."""
-    return proposal is not None and (not known_equipment_id or proposal.equipment_id == known_equipment_id)
+    return proposal is not None and asset_id(known_equipment_id) is not None and proposal.equipment_id == asset_id(known_equipment_id)
 
 
 def extract_ticket_proposal(
@@ -159,6 +160,8 @@ def extract_ticket_proposal(
 ) -> Any | None:
     """The model's proposed ticket, or a draft when the technician asked for one and the equipment is KNOWN.
     Always a draft: nothing is created until a person approves the exact content."""
+    if getattr(final_answer, "status", None) != "answered":
+        return None
     if getattr(final_answer, "proposed_ticket", None):
         return final_answer.proposed_ticket
     if not equipment_id or getattr(final_answer, "status", None) != "answered":

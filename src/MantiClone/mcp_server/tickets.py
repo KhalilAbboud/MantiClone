@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 import psycopg
 
@@ -33,7 +34,7 @@ def authorize(auth_token: str, allowed: set[str], secret: bytes, now: float | No
 
 
 def _check_text(title: str, description: str) -> None:
-    bad = lambda s, ok: any((ord(c) < 32 and c not in ok) or ord(c) == 127 for c in s)
+    bad = lambda s, ok: any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} and c not in ok for c in s)
     if bad(title or "", "") or bad(description or "", "\n\t"):
         raise ValueError("control characters are not allowed in a ticket")
 

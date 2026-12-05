@@ -1,11 +1,15 @@
 """Everything the Streamlit page needs that is not drawing: background run, ACL-checked element lookup, approval.
 Kept free of Streamlit so it can be tested without it."""
-import hashlib
+from dataclasses import dataclass
 import threading
 import time
 from pathlib import Path
 
+from MantiClone.equipment import asset_id
+from MantiClone.generation.schema import ProposedTicket
 from MantiClone.ingest.load import connect
+from MantiClone.mcp_server.auth import content_hash
+from MantiClone.retrieval.scope import equipment_documents
 
 from .graph import run_agent
 from .mcp_client import approve_and_create_ticket, proposal_is_safe
@@ -67,11 +71,15 @@ def fetch_element(conn, groups: list[str], document_id: str, element_id: str) ->
             "description": description}
 
 
-def draft_for(result: dict):
+def draft_for(result: dict, user: dict | None = None):
     """The ticket a person is asked to approve, or None (needs an answered request about a known equipment)."""
     out, final = result["out"], result["out"]["final"]
-    eq = out.get("equipment_id")
-    if final.status != "answered" or not eq:
+    eq = asset_id(out.get("equipment_id"))
+    if user is not None and not may_create_ticket(user):
+        return None
+    docs = set(out.get("document_ids") or ()) | {c.document_id for c in final.citations}
+    target = equipment_documents(eq)
+    if final.status != "answered" or not final.citations or not eq or len(docs) != 1 or (target and not docs.issubset(target)):
         return None
     obs = out.get("observations") or {}
     try:
@@ -83,24 +91,72 @@ def draft_for(result: dict):
 
 
 def content_sha(draft) -> str:
-    return hashlib.sha256("\x00".join((draft.equipment_id, draft.title, draft.description)).encode()).hexdigest()
+    return content_hash(draft.equipment_id, draft.title, draft.description)
 
 
 def approve_ticket(draft, shown_sha: str, user: dict, audit, request_id: str, create=None) -> dict:
     """Called only from the Approve click. `shown_sha` is the hash of what the person was shown: any difference refuses."""
     create = create or approve_and_create_ticket
-    if content_sha(draft) != shown_sha:
+    if not may_create_ticket(user):
+        raise PermissionError("maintenance group required")
+    checked = ProposedTicket.model_validate(draft.model_dump())
+    if checked.model_dump() != draft.model_dump() or content_sha(checked) != shown_sha:
         raise ValueError("ticket content changed after it was shown")
     audit.log_event("ticket_approved", user, request_id=request_id, sha=shown_sha[:16])
     try:
-        res = create(equipment_id=draft.equipment_id, title=draft.title, description=draft.description,
+        res = create(equipment_id=checked.equipment_id, title=checked.title, description=checked.description,
                      user_id=user["id"], groups=user["groups"])
+        if not isinstance(res, dict) or not isinstance(res.get("ticket_id"), str) or not res["ticket_id"].strip():
+            raise RuntimeError("ticket service did not confirm creation")
     except Exception as e:
         audit.log_event("ticket_failed", user, request_id=request_id, error=type(e).__name__)
         raise
     audit.log_event("ticket_created", user, request_id=request_id, ticket_id=res.get("ticket_id"),
                     duplicate=bool(res.get("duplicate")))
     return res
+
+
+def may_create_ticket(user: dict) -> bool:
+    groups = user.get("groups")
+    return bool(user.get("id") and isinstance(groups, (list, tuple, set, frozenset)) and "maintenance" in groups)
+
+
+@dataclass(frozen=True)
+class TicketReview:
+    """Immutable, server-side snapshot of the exact reviewed content and its context."""
+    request_id: str
+    user_id: str
+    groups: tuple[str, ...]
+    equipment_id: str
+    title: str
+    description: str
+    sha: str
+
+    def draft(self) -> ProposedTicket:
+        return ProposedTicket(equipment_id=self.equipment_id, title=self.title, description=self.description)
+
+
+def review_ticket(result: dict, user: dict, title: str, description: str) -> TicketReview:
+    """Editing/reviewing is not approval and never calls MCP."""
+    base = draft_for(result, user)
+    if base is None or not result.get("request_id"):
+        raise ValueError("no eligible result for this ticket")
+    draft = ProposedTicket(equipment_id=base.equipment_id, title=title, description=description)
+    return TicketReview(result["request_id"], user["id"], tuple(sorted(user["groups"])),
+                        draft.equipment_id, draft.title, draft.description, content_sha(draft))
+
+
+def approve_review(review: TicketReview, result: dict, user: dict, audit, create=None) -> dict:
+    """Only the explicit confirmation of the displayed snapshot can reach MCP.
+    Re-check the user, request and equipment; edits must be reviewed again.
+    The UI consumes the snapshot before making the call to prevent rerun replay.
+    """
+    base = draft_for(result, user)
+    if (base is None or review.request_id != result.get("request_id") or review.user_id != user.get("id")
+            or review.groups != tuple(sorted(user.get("groups") or [])) or review.equipment_id != base.equipment_id):
+        raise ValueError("ticket review is no longer valid for this request")
+    draft = review.draft()
+    return approve_ticket(draft, review.sha, user, audit, review.request_id, create=create)
 
 
 def demo_photo(name: str) -> bytes | None:

@@ -89,7 +89,7 @@ def ask(at, question="Que signifie AL-01 ?"):
 def test_nothing_is_shown_before_login_and_a_wrong_password_is_refused_and_logged(env):
     at = AppTest.from_file(APP, default_timeout=10).run()
     assert not at.text_area and len(at.text_input) == 2
-    at = login(password="wrong-password")
+    at = login(password="invalid-test-password")
     assert at.error and not at.text_area and env.events() == ["login_failed"]
 
 
@@ -115,23 +115,45 @@ def test_a_citation_opens_only_with_the_users_groups(env):
     assert any("Accès refusé" in t.value for t in at.text) and FakeConn.calls[-1][2] == ["visiteur"]
 
 
+def ticket_workspace(at):
+    return at.radio(key="workspace_mode").set_value("Ticket").run()
+
+
+def prepare(at):
+    return btn(ticket_workspace(at), "Préparer un ticket").click().run()
+
+
+def review(at):
+    return btn(at, "Vérifier le brouillon").click().run()
+
+
 def test_ticket_is_created_only_by_the_approve_click_with_the_content_shown(env):
     at = ask(login())
-    assert env.created == [] and has_btn(at, "Préparer un ticket") and not has_btn(at, "Approuver et créer")
-    at = btn(at, "Préparer un ticket").click().run()
+    assert env.created == [] and not has_btn(at, "Préparer un ticket") and not has_btn(at, "Approuver et créer")
+    at = prepare(at)
+    assert env.created == [] and not has_btn(at, "Approuver et créer")
+    assert at.text_input(key="ticket_title").value == "Alerte AL-01 sur SAN-LAB-2000"
+    assert "Historique de l'équipement consulté : INC-104" in at.text_area(key="ticket_description").value
+    at.text_input(key="ticket_title").set_value("Technician-reviewed title")
+    at.text_area(key="ticket_description").set_value("Technician-reviewed symptom\nExact content.")
+    at = review(at)
     assert env.created == []
     shown = next(t.value for t in at.text if t.value.startswith("Équipement :"))
-    assert "Titre : Alerte AL-01 sur SAN-LAB-2000" in shown and "Historique de l'équipement consulté : INC-104" in shown
+    assert "Technician-reviewed title" in shown and "Technician-reviewed symptom\nExact content." in shown
     at = btn(at, "Approuver et créer").click().run()
     assert len(env.created) == 1 and env.created[0]["user_id"] == "tech1" and env.created[0]["groups"] == ["maintenance"]
-    assert env.created[0]["title"] in shown and env.created[0]["description"].splitlines()[0] in shown
-    assert "INC-200" in at.success[-1].value and not has_btn(at, "Approuver et créer") and not has_btn(at, "Préparer un ticket")
-    at.run()  # another rerun must not create a second ticket
+    assert env.created[0]["title"] == "Technician-reviewed title"
+    assert env.created[0]["description"] == "Technician-reviewed symptom\nExact content."
+    assert any("INC-200" in t.value for t in at.text) and not has_btn(at, "Approuver et créer") and not has_btn(at, "Préparer un ticket")
+    at.run()
     assert len(env.created) == 1 and env.events() == ["login_ok", "ticket_approved", "ticket_created"]
 
 
 def test_cancel_drops_the_draft_without_creating_anything(env):
-    at = btn(ask(login()), "Préparer un ticket").click().run()
+    at = prepare(ask(login()))
+    at = btn(at, "Annuler").click().run()
+    assert env.created == [] and has_btn(at, "Préparer un ticket") and not has_btn(at, "Approuver et créer")
+    at = review(btn(at, "Préparer un ticket").click().run())
     at = btn(at, "Annuler").click().run()
     assert env.created == [] and has_btn(at, "Préparer un ticket") and not has_btn(at, "Approuver et créer")
 
@@ -139,8 +161,54 @@ def test_cancel_drops_the_draft_without_creating_anything(env):
 @pytest.mark.parametrize("status,eq", [("escalate", "SAN-LAB-2000"), ("insufficient_evidence", "SAN-LAB-2000"), ("answered", None)])
 def test_no_ticket_offer_without_an_answer_on_a_known_equipment(env, status, eq):
     env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result(status, eq, "plain"))
-    at = ask(login())
+    at = ticket_workspace(ask(login()))
     assert not has_btn(at, "Préparer un ticket") and env.created == []
+
+
+def test_guest_cannot_prepare_or_approve_ticket(env):
+    at = ticket_workspace(ask(login("guest1")))
+    assert not has_btn(at, "Préparer un ticket") and not has_btn(at, "Approuver et créer")
+    assert env.created == []
+
+
+def test_edit_invalidates_review_and_requires_a_new_review(env):
+    at = review(prepare(ask(login())))
+    old_review = at.session_state["ticket_review"]
+    at = btn(at, "Modifier").click().run()
+    assert "ticket_review" not in at.session_state and not has_btn(at, "Approuver et créer")
+    at.text_input(key="ticket_title").set_value("Revised title")
+    at = review(at)
+    assert at.session_state["ticket_review"].sha != old_review.sha and env.created == []
+    at = btn(at, "Approuver et créer").click().run()
+    assert env.created[0]["title"] == "Revised title" and len(env.created) == 1
+
+
+def test_new_question_invalidates_previous_ticket_review(env):
+    at = review(prepare(ask(login())))
+    at = at.radio(key="workspace_mode").set_value("Chat").run()
+    at = ask(at, "New question")
+    at = ticket_workspace(at)
+    assert "ticket_review" not in at.session_state and not has_btn(at, "Approuver et créer") and env.created == []
+
+
+def test_service_failure_never_replays_approval_on_rerun(env):
+    def fail(**kw):
+        env.created.append(kw)
+        raise TimeoutError("private details")
+    env.monkeypatch.setattr(app_support, "approve_and_create_ticket", fail)
+    at = review(prepare(ask(login())))
+    at = btn(at, "Approuver et créer").click().run()
+    assert len(env.created) == 1 and not has_btn(at, "Approuver et créer") and not has_btn(at, "Préparer un ticket")
+    assert any("TimeoutError" in t.value for t in at.text)
+    at.run()
+    assert len(env.created) == 1 and "ticket_failed" in env.events()
+
+
+def test_safe_table_rendered_as_markdown(env):
+    answer = "| Type | Count |\n|---|---|\n| SFP+ | 48 |"
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result(answer=answer))
+    at = ask(login())
+    assert any(m.value == answer for m in at.markdown) and not at.exception
 
 
 def test_a_failed_run_shows_the_error_type_only_and_is_logged(env):

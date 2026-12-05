@@ -27,7 +27,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=900, help="seconds; the spec's 60 s assumes a GPU")
     ap.add_argument("--user", default=os.environ.get("MAINTIDOC_USER"), help="login name (groups come from the user store)")
     ap.add_argument("--photo", help="path to a photo of the panel")
-    ap.add_argument("--equipment", help="equipment ID (e.g. SAN-LAB-2000)")
+    ap.add_argument("--equipment", help="asset ID (e.g. BROCADE-G620-01 or SAN-LAB-2000)")
     ap.add_argument("--no-judge", action="store_true", help="skip the semantic citation check (faster)")
     ap.add_argument("--no-mcp", action="store_true", help="skip MCP ticket context enrichment")
     args = ap.parse_args()
@@ -93,7 +93,7 @@ def main():
     if proposal and not proposal_is_safe(proposal, known_eq):
         print(f"\nProposition de ticket rejetée : équipement {proposal.equipment_id} ≠ équipement identifié {known_eq}.")
         proposal = None
-    if proposal and not args.no_mcp:
+    if proposal and not args.no_mcp and "maintenance" in user.get("groups", []):
         print("\n" + "=" * 60)
         print("📋 PROPOSITION DE TICKET (validation humaine obligatoire) — contenu exact approuvé :")
         print(f"  Équipement  : {proposal.equipment_id}")
@@ -128,7 +128,7 @@ def main():
                 audit.log_event("ticket_created", user, request_id=rid, ticket_id=ticket_res.get("ticket_id"),
                                 duplicate=bool(ticket_res.get("duplicate")))
             except Exception as e:
-                print(f"\n❌ Échec de la création du ticket via MCP : {e}")
+                print(f"\n❌ Échec de la création du ticket via MCP : {type(e).__name__}")
                 audit.log_event("ticket_failed", user, request_id=rid, error=type(e).__name__)
         else:
             print("\n❌ Création du ticket annulée par l'opérateur (aucune modification).")

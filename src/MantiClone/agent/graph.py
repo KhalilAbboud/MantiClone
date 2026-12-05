@@ -9,6 +9,7 @@ from typing import Callable
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
+from MantiClone.equipment import ASSET_RE, resolve_asset
 from MantiClone.generation.citations import check_citations, trim_citations
 from MantiClone.generation.claim_review import ClaimReview, ReviewContractError, rejected_claims, safe_review_text, source_key, validate_review
 from MantiClone.generation.output_checks import output_errors
@@ -25,7 +26,7 @@ from .reply_language import english_reply
 from .state import AgentState
 from .safety import alarm_codes, hard_stop, led_clarification, observation_text, triage
 
-EQUIPMENT_RE = re.compile(r"\b(SAN-[A-Z0-9-]+|SW-[A-Z0-9-]+|BAIE-[A-Z0-9-]+)\b", re.IGNORECASE)
+EQUIPMENT_RE = ASSET_RE  # historical evaluation import
 
 _UNSAFE = re.compile(r"[<>\x00-\x1f]")
 
@@ -241,19 +242,12 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         base = {"trace": ["enrich_mcp"]}
         if not deps.fetch_tickets or len(state.get("document_ids") or []) > 1:
             return base
-        eq_id = state.get("equipment_id")
+        eq_id = resolve_asset(state["question"], state.get("equipment_id"))
         if not eq_id:
-            obs = state.get("observations") or {}
-            eq_id = obs.get("equipment_id") or obs.get("equipment_model")
-        if not eq_id:
-            m = EQUIPMENT_RE.search(state["question"])
-            eq_id = m.group(0) if m else None
-        eq_id = str(eq_id).strip().upper() if eq_id else None
-        if not eq_id or not EQUIPMENT_RE.fullmatch(eq_id):  # photo/model text is untrusted: known formats only
-            return base
+            return {**base, "equipment_id": None}
         equipment_scope = equipment_documents(eq_id)
         if equipment_scope and state.get("document_ids") and not set(equipment_scope).issubset(state["document_ids"]):
-            return base  # never attach a legacy asset's history to another manual
+            return {**base, "equipment_id": None}  # never attach another family's history
         used = state.get("mcp_calls", 0)
         if used >= cfg.max_mcp_calls:
             return {**base, "mcp_error": "budget d'appels MCP atteint"}
