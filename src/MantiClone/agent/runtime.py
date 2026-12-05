@@ -17,6 +17,7 @@ from MantiClone.ingest.describe import DEFAULT_VLM_MODEL
 
 from MantiClone.retrieval.clip import text_encoder
 from MantiClone.retrieval.scope import route_documents
+from MantiClone.retrieval.visual_match import make_visual_match_fn
 
 from MantiClone.ingest.ocr import tesseract_ocr
 
@@ -96,7 +97,8 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
             legacy_judge = make_judge_fn(client, judge_model, load_prompt(f"evidence_check_{judge_version if judge_version != 'v3' else 'v2'}"))
     deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images), analyze,
                 judge=legacy_judge, claim_judge=claim_judge,
-                fetch_tickets=fetch_tickets, ocr=ocr_fn, document_router=route_documents)
+                fetch_tickets=fetch_tickets, ocr=ocr_fn, document_router=route_documents,
+                match_photo=make_visual_match_fn(conn))
     if adaptive_retrieval is None:
         adaptive_retrieval = prompt.get("version") == "v4" and os.environ.get("MAINTIDOC_ADAPTIVE_RETRIEVAL", "1") == "1"
     return build_graph(deps, AgentConfig(timeout_s=timeout_s, localize_replies=prompt.get("version") == "v4",

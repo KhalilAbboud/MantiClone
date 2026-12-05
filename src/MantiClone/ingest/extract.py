@@ -194,7 +194,7 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
 
         # --- figures: an image counts only if a figure caption sits within 40 pt above or below it; of several
         # pictures under one caption the largest is kept; small ones are icons
-        best: dict[str, tuple[int, str, dict]] = {}
+        best: dict[str, tuple[int, str, dict, pymupdf.Rect, bool]] = {}
         for img in page.get_images(full=True):
             info = None
             for r in page.get_image_rects(img[0]):
@@ -212,18 +212,31 @@ def extract_pdf(path: str | Path, fig_dir: str | Path = "data/processed/figures"
                 info = info or doc.extract_image(img[0])
                 px = info["width"] * info["height"]
                 if min(info["width"], info["height"]) >= MIN_IMAGE_PX and (fig_id not in best or px > best[fig_id][0]):
-                    best[fig_id] = (px, cap, info)
+                    best[fig_id] = (px, cap, info, pymupdf.Rect(r), bool(img[1]))
         taken = {e.element_id for e in elements}
-        for fig_id, (_, cap, info) in best.items():
+        for fig_id, (_, cap, info, rect, masked) in best.items():
             uid, k = fig_id, 1
             while uid in taken:  # the same number again later in the document
                 uid, k = f"{fig_id}{chr(97 + k)}", k + 1
             taken.add(uid)
-            out = fig_dir / f"{uid}.{info['ext']}"
-            out.write_bytes(info["image"])
+            if masked:
+                # The raw XObject omits its soft mask and may have a black background.
+                # Render the displayed region on the PDF's white page instead. A new
+                # directory protects paths already referenced by an older index.
+                rendered = fig_dir / "render-v2"
+                rendered.mkdir(exist_ok=True)
+                out = rendered / f"{uid}.png"
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), clip=rect,
+                                      colorspace=pymupdf.csRGB, alpha=False)
+                pix.save(out)
+                width, height = pix.width, pix.height
+            else:
+                out = fig_dir / f"{uid}.{info['ext']}"
+                out.write_bytes(info["image"])
+                width, height = info["width"], info["height"]
             elements.append(Element(uid, p, "figure", cap, figure_id=uid, image_path=str(out),
                                     links=find_links(cap, {uid, document_id}),
-                                    meta={"width": info["width"], "height": info["height"]}))
+                                    meta={"width": width, "height": height}))
         # a caption with no usable picture (a vector drawing, an icon only) is still text worth finding
         for n, (fig_id, _, cap) in enumerate(captions, 1):
             if fig_id not in best:

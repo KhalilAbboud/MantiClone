@@ -19,6 +19,7 @@ from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Syn
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.planning import evidence_key, merge_results, plan_queries, prioritize_facet_hits
 from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents, select_manual
+from MantiClone.retrieval.visual_match import VisualMatch
 
 from .guard import filter_evidence, filter_observations, filter_tickets
 from .photo_match import best_match, tokens
@@ -75,6 +76,7 @@ class Deps:
     ocr: Callable[[bytes], str] | None = None  # photo -> text printed on it
     document_router: Callable[[str, str | None, dict | None], DocumentScope] | None = None
     claim_judge: Callable[..., ClaimReview] | None = None
+    match_photo: Callable[..., VisualMatch | None] | None = None
 
 
 def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
@@ -131,6 +133,12 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         """Is the picture in the documents? If nothing retrieved contains it, say so and ask: it may come from another
         document, or be only a fragment."""
         text = state.get("photo_text") or ""
+        visual = state.get("visual_match") or {}
+        if visual and any(evidence_key(e) == (visual["document_id"], visual["element_id"])
+                          and e.modality == "figure" for e in state["evidence"]):
+            obs = {**(state.get("observations") or {}), "matched_element": visual["element_id"],
+                   "matched_document": visual["document_id"], "match_method": "visual near-duplicate"}
+            return {"trace": ["photo_gate"], "observations": obs}
         found, _ = best_match(text, state["evidence"], alarm_codes(text))
         if found is not None:
             return {"trace": ["photo_gate"], "observations": {**(state.get("observations") or {}), "matched_element": found.element_id}}
@@ -197,9 +205,25 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         query = " ".join(x for x in (state["question"], code, (state.get("photo_text") or "")[:300]) if x)  # the photo's text is a query too
         scope = state.get("document_ids")
         kw = {} if scope is None else {"document_ids": scope}
+        visual, visual_hits, visual_notes = {}, [], []
+        if state.get("image") and deps.match_photo is not None and deps.clock() <= state["deadline"]:
+            try:
+                match = deps.match_photo(state["image"], state["user"]["groups"], **kw)
+                if match is not None and (scope is None or match.figure.document_id in scope):
+                    candidates, visual_notes = filter_evidence([match.figure, *match.context])
+                    visual_hits = [e for e in candidates if e.document_id == match.figure.document_id
+                                   and e.revision == match.figure.revision]
+                    if any(evidence_key(e) == evidence_key(match.figure) for e in visual_hits):
+                        visual = {"document_id": match.figure.document_id, "element_id": match.figure.element_id,
+                                  "page": match.figure.page, "score": round(match.score, 4)}
+                        query = f"{query} {match.figure.text[:200]}"
+                    else:
+                        visual_hits = []
+            except Exception as exc:
+                visual_notes.append(f"visual matching failed ({type(exc).__name__})")
         queries = (plan_queries(query, document_ids=scope or ())
                    if cfg.adaptive_retrieval and not state.get("image") and not code else (query,))
-        results, notes, report = [], [], []
+        results, notes, report = [], visual_notes, []
         for part in queries:
             # Bound the additional local retrieval work by the existing deadline.
             if len(queries) > 1 and deps.clock() > state["deadline"]:
@@ -228,8 +252,17 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             return {"trace": ["retrieve"], "evidence": [], "retrieval_error": "retrieval deadline exceeded",
                     "retrieval_queries": report, "guard_notes": _notes(state, notes)}
         kept = merge_results(results)
+        if visual_hits:
+            # A known figure and its local explanatory context outrank generic
+            # question hits; preserve distinct document-qualified keys.
+            unique = {}
+            for item in [*visual_hits, *kept]:
+                unique.setdefault(evidence_key(item), item)
+            kept = list(unique.values())[:24]
         update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": _notes(state, notes),
                   "retrieval_queries": report}
+        if visual:
+            update["visual_match"] = visual
         if scope is not None and set(scope) - {e.document_id for e in kept}:
             # A requested manual may be absent or inaccessible. Do not fall back
             # to another manual or claim a complete comparison from one side.
@@ -275,6 +308,10 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                 prepared = deps.synthesize.prepare(state["question"], state["evidence"], obs or None, state.get("feedback"))
                 update.update(shown_evidence=prepared.evidence, context_budget=prepared.context_budget)
                 scope = state.get("document_ids") or []
+                visual = state.get("visual_match") or {}
+                if visual and not any(evidence_key(e) == (visual["document_id"], visual["element_id"])
+                                      for e in prepared.evidence):
+                    raise PromptTooLong("matched figure does not fit in the synthesis context")
                 if set(scope) - {e.document_id for e in prepared.evidence}:
                     raise PromptTooLong("le contexte ne contient pas toutes les sources documentaires demandées")
                 update["llm_calls"] = state["llm_calls"] + 1

@@ -3,6 +3,7 @@ what the model was actually given, how each model call ended, and what the final
 Usage: uv run python scripts/trace_question.py "question" [--backend groq] [--equipment SAN-LAB-2000] [--no-mcp]"""
 import argparse
 import time
+from pathlib import Path
 
 from MantiClone.agent.graph import run_agent
 from MantiClone.generation import synthesize as syn
@@ -39,9 +40,9 @@ class Tap:
         return getattr(self._client, name)
 
 
-def run_trace(graph, tap: Tap, question: str, equipment: str | None = None) -> dict:
+def run_trace(graph, tap: Tap, question: str, equipment: str | None = None, *, image=None, manual_id=None) -> dict:
     tap.calls.clear()
-    out = run_agent(graph, question, USER, equipment_id=equipment)
+    out = run_agent(graph, question, USER, equipment_id=equipment, image=image, manual_id=manual_id)
     return {"question": question, "out": out, "calls": list(tap.calls)}
 
 
@@ -92,6 +93,8 @@ def render(trace: dict) -> str:
         lines.append(f"  {i:>2} {e.document_id}/{e.element_id:<14} {e.modality:<9} p{e.page:<3} {len(e.text):>5} chars  ({e.why})  [{mark}]")
     if out.get("document_ids") is not None:
         lines.insert(2, f"DOCUMENT SCOPE: {', '.join(out['document_ids']) or 'none'} ({out.get('document_route', '-')})")
+    if visual := out.get("visual_match"):
+        lines.insert(2, f"VISUAL MATCH: {visual['document_id']}/{visual['element_id']} p{visual['page']} similarity={visual['score']:.4f}")
     searches = out.get("retrieval_queries") or []
     if searches:
         retained = {(e.document_id, e.element_id) for e in evidence}
@@ -178,6 +181,8 @@ def main(argv=None):
     ap.add_argument("question")
     ap.add_argument("--backend", default="ollama", choices=["ollama", "groq"])
     ap.add_argument("--equipment")
+    ap.add_argument("--image", type=Path, help="Local photo or diagram")
+    ap.add_argument("--manual", help="Explicit indexed document ID")
     ap.add_argument("--no-mcp", action="store_true")
     ap.add_argument("--judge", action="store_true", help="Enable semantic verification and bounded repair")
     ap.add_argument("--single-retrieval", action="store_true", help="Disable decomposition for a controlled baseline")
@@ -195,7 +200,8 @@ def main(argv=None):
     with connect() as conn:
         graph, prompt, _ = runtime.build_agent(conn, judge=a.judge, mcp=not a.no_mcp, backend=a.backend,
                                                 adaptive_retrieval=False if a.single_retrieval else None)
-        trace = run_trace(graph, taps[0], a.question, a.equipment)
+        trace = run_trace(graph, taps[0], a.question, a.equipment,
+                          image=a.image.read_bytes() if a.image else None, manual_id=a.manual)
         trace["prompt"] = prompt["version"]
         trace["judge_enabled"] = a.judge
         print(render(trace))
