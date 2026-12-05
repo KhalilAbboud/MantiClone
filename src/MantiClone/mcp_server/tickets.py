@@ -53,6 +53,19 @@ def get_equipment_history(conn: psycopg.Connection, secret: bytes, auth_token: s
         (equipment_id,)).fetchall()]
 
 
+def list_tickets(conn: psycopg.Connection, secret: bytes, auth_token: str,
+                 now: float | None = None) -> list[dict]:
+    """Read-only dashboard listing. Same authorization as equipment history.
+
+    Not exposed to the model as a new MCP tool. Never returns approval nonces
+    or hashes. No status or equipment restriction: show all persisted tickets.
+    """
+    authorize(auth_token, READ_GROUPS, secret, now)
+    return [_ticket(r) for r in conn.execute(
+        f"SELECT {COLS} FROM maint_tickets ORDER BY opened_on DESC, ticket_id DESC"
+    ).fetchall()]
+
+
 def get_open_tickets(conn: psycopg.Connection, secret: bytes, auth_token: str, equipment_id: str,
                      now: float | None = None) -> list[dict]:
     authorize(auth_token, READ_GROUPS, secret, now)

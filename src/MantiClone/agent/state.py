@@ -18,6 +18,7 @@ class AgentState(TypedDict, total=False):
     no_retry: bool  # set when the failure is not the answer's fault (e.g. the judge broke)
     feedback: str | None  # why the last draft was rejected; handed to the next attempt
     triage: dict | None  # gate decision: {"kind": "clarify" | "escalate", ...}
+    manual_id: str | None  # optional operator-selected manual, not an equipment ID
     document_ids: list[str]  # selected manual scope, not a permission grant
     document_route: str  # diagnostic reason for the selection
     retrieval_queries: list[dict]  # query and authorized candidate keys, for diagnostics

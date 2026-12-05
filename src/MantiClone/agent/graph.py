@@ -18,7 +18,7 @@ from MantiClone.generation.schema import AnswerOut
 from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Synthesis, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.planning import evidence_key, merge_results, plan_queries, prioritize_facet_hits
-from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents
+from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents, select_manual
 
 from .guard import filter_evidence, filter_observations, filter_tickets
 from .photo_match import best_match, tokens
@@ -166,9 +166,9 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             return update
         obs, notes = filter_observations(dict(raw))
         router = deps.document_router or route_documents
-        route = router(state["question"], state.get("equipment_id"), obs)
+        route = select_manual(router(state["question"], state.get("equipment_id"), obs), state.get("manual_id"))
         update["guard_notes"] = _notes(state, notes)
-        if deps.document_router is not None:
+        if deps.document_router is not None or state.get("manual_id") is not None:
             update.update(document_ids=list(route.document_ids), document_route=route.reason)
             if route.conflict:
                 update["triage"] = {"kind": "clarify", "question":
@@ -493,6 +493,9 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
 
 def run_agent(graph, question: str, user: dict, observations: dict | None = None,
-              image: bytes | None = None, equipment_id: str | None = None) -> AgentState:
-    return graph.invoke({"question": question, "user": user, "observations": observations, "image": image,
-                         "equipment_id": equipment_id, "trace": []})
+              image: bytes | None = None, equipment_id: str | None = None, *, manual_id: str | None = None) -> AgentState:
+    initial = {"question": question, "user": user, "observations": observations, "image": image,
+               "equipment_id": equipment_id, "trace": []}
+    if manual_id is not None:
+        initial["manual_id"] = manual_id
+    return graph.invoke(initial)

@@ -57,11 +57,17 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result())
     monkeypatch.setattr(load_mod, "connect", lambda: contextlib.nullcontext(FakeConn()))
     created = []
+    records = [{"ticket_id": "INC-104", "equipment_id": "SAN-LAB-2000", "status": "monitoring",
+                "opened_on": "2026-09-18", "title": "Perte de chemin", "description": "Maintenance history"}]
+    monkeypatch.setattr(app_support, "manual_catalog", lambda user: {
+        "BROCADEG620": "BrocadeG620.pdf", "SAN-MAN-001": "Manuel_Maintenance_SAN_Projet_Integrateur.pdf"
+    } if "maintenance" in user["groups"] else {})
+    monkeypatch.setattr(app_support, "ticket_catalog", lambda user: list(records))
     monkeypatch.setattr(app_support, "approve_and_create_ticket",
                         lambda **kw: created.append(kw) or {"ticket_id": "INC-200", "status": "open"})
     FakeConn.calls = []
     ns = type("Env", (), {})()
-    ns.created, ns.audit_path, ns.monkeypatch = created, audit_path, monkeypatch
+    ns.created, ns.audit_path, ns.monkeypatch, ns.records = created, audit_path, monkeypatch, records
     ns.events = lambda: [json.loads(l)["event"] for l in audit_path.read_text(encoding="utf-8").splitlines()]
     return ns
 
@@ -116,7 +122,9 @@ def test_a_citation_opens_only_with_the_users_groups(env):
 
 
 def ticket_workspace(at):
-    return at.radio(key="workspace_mode").set_value("Ticket").run()
+    # AppTest executes both native tab containers; the browser shows one at a time.
+    assert [tab.label for tab in at.tabs] == ["Chat", "Tickets"]
+    return at
 
 
 def prepare(at):
@@ -129,7 +137,7 @@ def review(at):
 
 def test_ticket_is_created_only_by_the_approve_click_with_the_content_shown(env):
     at = ask(login())
-    assert env.created == [] and not has_btn(at, "Préparer un ticket") and not has_btn(at, "Approuver et créer")
+    assert env.created == [] and not has_btn(at.tabs[0], "Préparer un ticket") and not has_btn(at, "Approuver et créer")
     at = prepare(at)
     assert env.created == [] and not has_btn(at, "Approuver et créer")
     assert at.text_input(key="ticket_title").value == "Alerte AL-01 sur SAN-LAB-2000"
@@ -159,10 +167,14 @@ def test_cancel_drops_the_draft_without_creating_anything(env):
 
 
 @pytest.mark.parametrize("status,eq", [("escalate", "SAN-LAB-2000"), ("insufficient_evidence", "SAN-LAB-2000"), ("answered", None)])
-def test_no_ticket_offer_without_an_answer_on_a_known_equipment(env, status, eq):
+def test_no_ticket_creation_without_a_complete_answer_and_an_asset(env, status, eq):
     env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result(status, eq, "plain"))
     at = ticket_workspace(ask(login()))
-    assert not has_btn(at, "Préparer un ticket") and env.created == []
+    assert env.created == []
+    if status == "answered":
+        assert btn(at, "Préparer un ticket").disabled
+    else:
+        assert not has_btn(at, "Préparer un ticket")
 
 
 def test_guest_cannot_prepare_or_approve_ticket(env):
@@ -185,7 +197,6 @@ def test_edit_invalidates_review_and_requires_a_new_review(env):
 
 def test_new_question_invalidates_previous_ticket_review(env):
     at = review(prepare(ask(login())))
-    at = at.radio(key="workspace_mode").set_value("Chat").run()
     at = ask(at, "New question")
     at = ticket_workspace(at)
     assert "ticket_review" not in at.session_state and not has_btn(at, "Approuver et créer") and env.created == []
@@ -221,14 +232,14 @@ def test_a_failed_run_shows_the_error_type_only_and_is_logged(env):
     assert "run_failed" in env.events() and "10.0.0.5" not in env.audit_path.read_text(encoding="utf-8")
 
 
-def test_the_run_is_for_the_logged_in_user_and_the_typed_equipment(env):
+def test_chat_submits_for_the_logged_in_user_without_an_equipment_field(env):
     seen = {}
     env.monkeypatch.setattr(app_support, "run_request", lambda q, user, audit, **k: seen.update(q=q, user=user, **k) or make_result())
     at = login()
-    at.text_input[0].set_value("SAN-LAB-2000")
+    assert not at.tabs[0].text_input
     ask(at, " Question ? ")
     assert seen["q"] == "Question ?" and seen["user"]["id"] == "tech1" and seen["user"]["groups"] == ["maintenance"]
-    assert seen["equipment_id"] == "SAN-LAB-2000" and seen["image"] is None
+    assert seen["equipment_id"] is None and seen["image"] is None
 
 
 def test_logout_forgets_the_user_and_the_result(env):
@@ -277,3 +288,83 @@ def test_a_setup_error_shows_its_message_while_other_errors_show_only_their_type
     env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result())  # fixed: the message must go away
     at = ask(at)
     assert not at.error and at.success[0].value == "Réponse sourcée"
+
+
+def test_native_tabs_and_existing_tickets_visible_before_any_chat(env):
+    at = ticket_workspace(login())
+    assert not at.radio
+    assert len(at.dataframe) == 1
+    assert at.dataframe[0].value["Ticket"].tolist() == ["INC-104"]
+    at = at.selectbox(key="selected_ticket").set_value("INC-104").run()
+    assert any("Maintenance history" in t.value for t in at.text)
+    assert "result" not in at.session_state and env.created == []
+
+
+def test_ticket_list_refreshes_from_database_reader(env):
+    at = login()
+    env.records.append({"ticket_id": "INC-201", "equipment_id": "BROCADE-G620-01", "status": "open",
+                        "opened_on": "2026-12-05", "title": "Brocade demo", "description": "Synthetic test"})
+    at = btn(at, "Actualiser les tickets").click().run()
+    assert "INC-201" in at.dataframe[0].value["Ticket"].tolist()
+
+
+def test_guest_cannot_load_ticket_catalog(env):
+    env.monkeypatch.setattr(app_support, "ticket_catalog", lambda user: pytest.fail("guest must not read tickets"))
+    at = login("guest1")
+    assert not at.dataframe and not has_btn(at, "Actualiser les tickets")
+    assert any("consultation des tickets" in i.value for i in at.info)
+    assert len(at.selectbox(key="manual_choice").options) == 1
+
+
+def test_manual_dropdown_selects_scope_without_changing_question_or_equipment(env):
+    seen = {}
+    env.monkeypatch.setattr(app_support, "run_request", lambda q, user, audit, **k: seen.update(q=q, **k) or make_result())
+    at = login()
+    box = at.selectbox(key="manual_choice")
+    assert list(box.options) == ["Automatique (Brocade par défaut)", "BrocadeG620.pdf", "Manuel_Maintenance_SAN_Projet_Integrateur.pdf"]
+    box.set_value("SAN-MAN-001")
+    at = ask(at, "What are the specifications?")
+    assert seen["manual_id"] == "SAN-MAN-001" and seen["q"] == "What are the specifications?" and seen["equipment_id"] is None
+
+
+def test_catalog_failure_is_not_silent_and_does_not_submit(env):
+    def broken(user):
+        raise RuntimeError("private database details")
+    env.monkeypatch.setattr(app_support, "manual_catalog", broken)
+    env.monkeypatch.setattr(app_support, "ticket_catalog", broken)
+    at = login()
+    assert btn(at, "Lancer").disabled
+    assert len(at.error) == 2 and not at.dataframe
+    assert all("private database details" not in error.value for error in at.error)
+
+
+def test_asset_is_assigned_only_in_tickets_when_chat_has_no_asset(env):
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result(eq=None))
+    at = ask(login())
+    assert not at.tabs[0].text_input
+    assert btn(at, "Préparer un ticket").disabled and not env.created
+    at = at.text_input(key="ticket_asset_input").set_value("BROCADE-G620-01").run()
+    assert btn(at, "Préparer un ticket").disabled
+    at = at.text_input(key="ticket_asset_input").set_value("SAN-LAB-2000").run()
+    assert not btn(at, "Préparer un ticket").disabled
+    at = prepare(at)
+    assert not env.created and at.session_state["result"]["out"]["equipment_id"] is None
+    assert "INC-104" not in at.text_area(key="ticket_description").value
+    at = review(at)
+    assert at.session_state["ticket_review"].equipment_id == "SAN-LAB-2000"
+    assert not env.created
+    at = btn(at, "Approuver et créer").click().run()
+    assert len(env.created) == 1 and env.created[0]["equipment_id"] == "SAN-LAB-2000"
+    at.run()
+    assert len(env.created) == 1
+
+
+def test_new_chat_clears_ticket_only_asset_and_review(env):
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: make_result(eq=None))
+    at = ask(login())
+    at = at.text_input(key="ticket_asset_input").set_value("SAN-LAB-2000").run()
+    at = review(prepare(at))
+    assert at.session_state["ticket_asset_id"] == "SAN-LAB-2000"
+    at = ask(at, "New question")
+    assert "ticket_asset_id" not in at.session_state and "ticket_review" not in at.session_state
+    assert not has_btn(at, "Approuver et créer") and not env.created

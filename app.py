@@ -7,19 +7,20 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-from MantiClone.agent.app_support import (DEMO_PHOTOS, Job, approve_review, demo_photo, draft_for,
-                                          fetch_element, may_create_ticket, review_ticket, run_request)
+from MantiClone.agent.app_support import (DEMO_PHOTOS, Job, approve_review, bind_ticket_asset, demo_photo, draft_for,
+                                          fetch_element, manual_catalog, may_create_ticket, may_read_tickets,
+                                          review_ticket, run_request, ticket_catalog, ticket_document)
 from MantiClone.agent.audit import AuditLog
 from MantiClone.agent.login import LoginError, UserStore
 from MantiClone.agent.runtime import ConfigError
 from MantiClone.agent.safe_markdown import render_answer
 from MantiClone.agent.timing import totals
-from MantiClone.equipment import BROCADE_EXAMPLE
+from MantiClone.retrieval.scope import PRIMARY
 from MantiClone.ingest.load import connect
 from pydantic import ValidationError
 
 load_dotenv()
-st.set_page_config(page_title="MaintiDoc", page_icon="🛠️")
+st.set_page_config(page_title="MaintiDoc", page_icon="🛠️", layout="wide")
 ss, audit = st.session_state, AuditLog()
 STATUS = {"answered": ("success", "Réponse sourcée"), "partial": ("warning", "Réponse partielle : informations manquantes"),
           "needs_clarification": ("warning", "Clarification nécessaire"),
@@ -30,7 +31,7 @@ STATUS = {"answered": ("success", "Réponse sourcée"), "partial": ("warning", "
 
 def clear_ticket_state():
     for key in ("draft", "draft_sha", "ticket", "ticket_edit", "ticket_review", "ticket_title",
-                "ticket_description", "ticket_create_uncertain"):
+                "ticket_description", "ticket_create_uncertain", "ticket_asset_id", "ticket_asset_input"):
         ss.pop(key, None)
 
 
@@ -72,86 +73,144 @@ if job is not None:
     if job.error:
         audit.log_event("run_failed", user, error=ss.error)
 
-# A horizontal selector keeps the two workflows separate. st.radio has reliable
-# keyboard navigation and Streamlit AppTest support, including older releases.
-mode = st.radio("Espace", ["Chat", "Ticket"], horizontal=True, key="workspace_mode")
-if mode == "Chat":
+chat_tab, tickets_tab = st.tabs(["Chat", "Tickets"])
+
+with chat_tab:
+    try:
+        manuals = manual_catalog(user)
+        catalog_ok = True
+    except Exception:
+        manuals, catalog_ok = {}, False
+        st.error("Catalogue des manuels indisponible. Réessayez après rétablissement de la connexion.")
     with st.form("ask"):
+        manual_choice = st.selectbox("Manuel PDF", ["__auto__", *manuals], key="manual_choice",
+                                     format_func=lambda doc: "Automatique (Brocade par défaut)" if doc == "__auto__" else manuals.get(doc, str(doc)),
+                                     help="Choisissez un manuel pour limiter la recherche, ou Automatique pour le routage et les comparaisons.",
+                                     disabled=not catalog_ok)
+        manual_id = None if manual_choice == "__auto__" else manual_choice
         question = st.text_area("Question ou symptôme", height=100)
-        equipment = st.text_input("Équipement", value="", help=f"Identifiant de l'actif (ex. {BROCADE_EXAMPLE}, SAN-LAB-2000). Un modèle seul (G620) ne désigne pas un actif.")
         upload = st.file_uploader("Photo du panneau (facultatif)", type=["png", "jpg", "jpeg"])
         demo = st.selectbox("ou photo de démonstration (SAN)", list(DEMO_PHOTOS))
-        go = st.form_submit_button("Lancer")
-    if go and question.strip():
+        go = st.form_submit_button("Lancer", disabled=not catalog_ok)
+    if go and catalog_ok and question.strip() and (manual_id is None or manual_id in manuals):
         image = upload.getvalue() if upload else demo_photo(demo)
         clear_ticket_state()
         for key in ("result", "error", "error_detail"):
             ss.pop(key, None)
         ss.job = Job(lambda: run_request(question.strip(), user, audit, image=image,
-                                         equipment_id=equipment.strip() or None, backend=backend))
+                                         equipment_id=None, backend=backend, manual_id=manual_id))
         st.rerun()
 
-if ss.get("error"):
-    st.error(f"Configuration : {ss.error_detail}" if ss.get("error_detail") else f"Erreur : {ss.error}")
-res = ss.get("result")
+    res = ss.get("result")
+    if ss.get("error"):
+        st.error(f"Configuration : {ss.error_detail}" if ss.get("error_detail") else f"Erreur : {ss.error}")
+    if res:
+        out, final = res["out"], res["out"]["final"]
+        kind, label = STATUS.get(final.status, ("info", "Statut inconnu"))
+        getattr(st, kind)(label)
+        # Only a conservative subset of answer Markdown is rendered. Everything
+        # else, including all retrieved data and ticket content, stays plain text.
+        render_answer(st, final.answer)
+        if final.clarification_question:
+            st.text(f"Question : {final.clarification_question}")
+        for text in [*(f"Incertitude : {u}" for u in final.uncertainties), *(f"⚠ {n}" for n in out.get("guard_notes", [])),
+                     *(f"⚠ {n}" for n in out.get("judge_notes", []))]:
+            st.text(text)
+        if out.get("document_ids"):
+            st.text("Manuel(s) : " + ", ".join(out["document_ids"]))
+        if out.get("mcp_error"):
+            st.text(f"⚠ Historique des tickets indisponible : {out['mcp_error']}")
+        if out.get("tickets"):
+            with st.expander(f"Historique des tickets ({len(out['tickets'])})"):
+                st.text("\n".join(f"[{t.get('status', '')}] {t.get('ticket_id')} : {t.get('title')}" for t in out["tickets"]))
+        if final.citations:
+            st.subheader("Sources")
+            with connect() as conn:
+                for c in final.citations:
+                    el = fetch_element(conn, user["groups"], c.document_id, c.element_id)
+                    with st.expander(f"{c.element_id} · {c.document_id} p.{c.page}"):
+                        if not el:
+                            st.text("Accès refusé ou élément introuvable.")
+                            continue
+                        st.text(el["text"])
+                        if el["description"]:
+                            st.caption("Description générée par le modèle de vision, non vérifiée :")
+                            st.text(el["description"])
+                        if el["image_path"] and Path(el["image_path"]).exists():
+                            st.image(el["image_path"])
+        st.caption(f"{' > '.join(out.get('trace', []))} · {out.get('llm_calls', 0)} appel(s) modèle · "
+                   f"{res['elapsed']:.0f} s · prompt {res['prompt']} · {res['model']}"
+                   + (f"\n\n{totals(res['calls'])}" if res.get("calls") else ""))
+        if ss.get("ticket"):
+            st.success("Ticket créé")
+            st.text(str(ss.ticket.get("ticket_id", "")))
+        elif ticket_document(res, user):
+            st.caption("Pour préparer un ticket à partir de cette réponse, ouvrez l'onglet Tickets.")
 
-if mode == "Chat" and res:
-    out, final = res["out"], res["out"]["final"]
-    kind, label = STATUS.get(final.status, ("info", "Statut inconnu"))
-    getattr(st, kind)(label)
-    # Only a conservative subset of answer Markdown is rendered. Everything
-    # else, including all retrieved data and ticket content, stays plain text.
-    render_answer(st, final.answer)
-    if final.clarification_question:
-        st.text(f"Question : {final.clarification_question}")
-    for text in [*(f"Incertitude : {u}" for u in final.uncertainties), *(f"⚠ {n}" for n in out.get("guard_notes", [])),
-                 *(f"⚠ {n}" for n in out.get("judge_notes", []))]:
-        st.text(text)
-    if out.get("document_ids"):
-        st.text("Manuel(s) : " + ", ".join(out["document_ids"]))
-    if out.get("mcp_error"):
-        st.text(f"⚠ Historique des tickets indisponible : {out['mcp_error']}")
-    if out.get("tickets"):
-        with st.expander(f"Historique des tickets ({len(out['tickets'])})"):
-            st.text("\n".join(f"[{t.get('status', '')}] {t.get('ticket_id')} : {t.get('title')}" for t in out["tickets"]))
-    if final.citations:
-        st.subheader("Sources")
-        with connect() as conn:
-            for c in final.citations:
-                el = fetch_element(conn, user["groups"], c.document_id, c.element_id)
-                with st.expander(f"{c.element_id} · {c.document_id} p.{c.page}"):
-                    if not el:
-                        st.text("Accès refusé ou élément introuvable.")
-                        continue
-                    st.text(el["text"])
-                    if el["description"]:
-                        st.caption("Description générée par le modèle de vision, non vérifiée :")
-                        st.text(el["description"])
-                    if el["image_path"] and Path(el["image_path"]).exists():
-                        st.image(el["image_path"])
-    st.caption(f"{' > '.join(out.get('trace', []))} · {out.get('llm_calls', 0)} appel(s) modèle · "
-               f"{res['elapsed']:.0f} s · prompt {res['prompt']} · {res['model']}"
-               + (f"\n\n{totals(res['calls'])}" if res.get("calls") else ""))
-    if ss.get("ticket"):
-        st.success("Ticket créé")
-        st.text(str(ss.ticket.get("ticket_id", "")))
-    elif draft_for(res, user):
-        st.caption("Pour préparer un ticket à partir de cette réponse, ouvrez l'espace Ticket.")
-
-if mode == "Ticket":
-    st.subheader("Ticket de maintenance")
+with tickets_tab:
+    st.subheader("Tickets enregistrés")
+    if not may_read_tickets(user):
+        st.info("La consultation des tickets est réservée au groupe maintenance.")
+    else:
+        st.button("Actualiser les tickets", key="refresh_tickets")
+        try:
+            records = ticket_catalog(user)
+        except Exception:
+            st.error("Historique des tickets indisponible. Réessayez avec Actualiser les tickets.")
+        else:
+            if records:
+                st.caption(f"{len(records)} ticket(s) enregistré(s) dans la base de données")
+                st.dataframe([{"Ticket": t["ticket_id"], "Équipement": t["equipment_id"],
+                               "Statut": t["status"], "Date": t["opened_on"], "Titre": t["title"]}
+                              for t in records], hide_index=True, use_container_width=True)
+                by_id = {t["ticket_id"]: t for t in records}
+                selected = st.selectbox("Détails du ticket", ["__choose__", *by_id], key="selected_ticket",
+                                        format_func=lambda tid: "Choisir un ticket" if tid == "__choose__" else str(tid))
+                if selected in by_id:
+                    t = by_id[selected]
+                    st.text(f"{t['ticket_id']} · {t['equipment_id']} · {t['status']}\n{t['title']}\n\n{t['description']}")
+            else:
+                st.info("Aucun ticket enregistré.")
+    st.divider()
+    st.subheader("Nouveau ticket de maintenance")
+    doc = ticket_document(res, user)
+    ticket_res = res
+    if res and ss.get("ticket_asset_id"):
+        ticket_res = bind_ticket_asset(res, user, ss.ticket_asset_id)
+    base = draft_for(ticket_res, user) if ticket_res else None
     if not may_create_ticket(user):
         st.info("La création de tickets est réservée au groupe maintenance.")
-    elif not res or not (base := draft_for(res, user)):
-        st.info("Une réponse sourcée complète sur un actif identifié est nécessaire. Revenez à Chat et indiquez son identifiant.")
+    elif not doc:
+        st.info("Une réponse sourcée complète sur un seul manuel est nécessaire. Revenez à Chat.")
     elif ss.get("ticket"):
         st.success("Ticket créé")
         st.text(f"{ss.ticket.get('ticket_id')} ({ss.ticket.get('status')})")
     elif ss.get("ticket_create_uncertain"):
         # A timeout could follow a successful write. Never auto-retry or mint a
         # new approval from the same request; check history before a new request.
-        st.warning("Création non confirmée. Vérifiez l'historique MCP avant de préparer un nouveau ticket.")
+        st.warning("Création non confirmée. Actualisez la liste des tickets avant de préparer un nouveau ticket.")
         st.text(ss.ticket_create_uncertain)
+    elif not base:
+        # Assign an asset only in the ticket workspace, not for documentary chat.
+        # Never replace an asset already identified by the original request.
+        if ss.get("ticket_asset_id") or res["out"].get("equipment_id") is not None:
+            st.warning("L'actif ne correspond pas à la réponse. Vérifiez la demande source.")
+            if st.button("Annuler"):
+                clear_ticket_state()
+                st.rerun()
+        else:
+            example = "BROCADE-G620-01" if doc == PRIMARY else "SAN-LAB-2000"
+            candidate = st.text_input("Identifiant de l'actif", key="ticket_asset_input", max_chars=40,
+                                      placeholder=example, help="Identifiez l'appareil concerné par le ticket, pas le modèle du manuel.")
+            bound = bind_ticket_asset(res, user, candidate)
+            if candidate.strip() and not bound:
+                st.warning("Identifiant invalide ou incompatible avec le manuel ou la demande.")
+            if st.button("Préparer un ticket", disabled=bound is None):
+                draft = draft_for(bound, user)
+                ss.ticket_asset_id = draft.equipment_id
+                ss.ticket_edit = True
+                ss.ticket_title, ss.ticket_description = draft.title, draft.description
+                st.rerun()
     elif (review := ss.get("ticket_review")) is not None:
         st.subheader("Contenu exact à approuver")
         st.text(f"Équipement : {review.equipment_id}\nTitre : {review.title}\n\n{review.description}")
@@ -162,7 +221,7 @@ if mode == "Ticket":
             ss.pop("ticket_edit", None)
             ss.ticket_create_uncertain = "Confirmation MCP en attente."
             try:
-                ss.ticket = approve_review(review, res, user, audit)
+                ss.ticket = approve_review(review, ticket_res, user, audit)
             except Exception as e:
                 ss.ticket_create_uncertain = f"Création impossible : {type(e).__name__}"
             else:
@@ -191,7 +250,7 @@ if mode == "Ticket":
             review_click = st.form_submit_button("Vérifier le brouillon")
         if review_click:
             try:
-                ss.ticket_review = review_ticket(res, user, title, description)
+                ss.ticket_review = review_ticket(ticket_res, user, title, description)
             except (ValueError, ValidationError):
                 st.error("Brouillon invalide : vérifiez le titre et la description.")
             else:

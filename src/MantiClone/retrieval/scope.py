@@ -74,3 +74,22 @@ def route_documents(question: str, equipment_id: str | None = None, observations
     if LEGACY_REFERENCE.search(question) or LEGACY_REFERENCE.search(photo_text):
         return DocumentScope((SECONDARY,), "legacy reference")
     return DocumentScope((PRIMARY,), "primary default")
+
+
+def select_manual(route: DocumentScope, manual_id: str | None) -> DocumentScope:
+    """Apply a UI selection without widening the route or bypassing a conflict.
+
+    Auto preserves the existing router. A generic question may be directed to
+    either indexed manual. Explicit/inferred conflicting equipment, photo or
+    multi-manual requests must be resolved by the operator, not silently mixed.
+    The database ACL remains authoritative even for an explicit selection.
+    """
+    if manual_id is None:
+        return route
+    if route.conflict:
+        return route
+    if manual_id not in (PRIMARY, SECONDARY):
+        return DocumentScope((), "unknown selected manual", True)
+    if route.reason != "primary default" and route.document_ids != (manual_id,):
+        return DocumentScope((), "conflicting selected manual", True)
+    return DocumentScope((manual_id,), "operator-selected manual")

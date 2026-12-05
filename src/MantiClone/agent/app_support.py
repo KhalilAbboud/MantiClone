@@ -5,11 +5,12 @@ import threading
 import time
 from pathlib import Path
 
-from MantiClone.equipment import asset_id
+from MantiClone.equipment import asset_id, resolve_asset
 from MantiClone.generation.schema import ProposedTicket
 from MantiClone.ingest.load import connect
-from MantiClone.mcp_server.auth import content_hash
-from MantiClone.retrieval.scope import equipment_documents
+from MantiClone.mcp_server.auth import content_hash, mint_auth_token, secret_from_env
+from MantiClone.mcp_server import tickets as ticket_service
+from MantiClone.retrieval.scope import PRIMARY, SECONDARY, equipment_documents
 
 from .graph import run_agent
 from .mcp_client import approve_and_create_ticket, proposal_is_safe
@@ -42,7 +43,8 @@ class Job:
 
 
 def run_request(question: str, user: dict, audit, *, image: bytes | None = None, equipment_id: str | None = None,
-                judge: bool | None = None, timeout_s: float = 900, backend: str = "ollama") -> dict:
+                judge: bool | None = None, timeout_s: float = 900, backend: str = "ollama",
+                manual_id: str | None = None) -> dict:
     """Runs the whole graph for an authenticated user and writes the audit record. Returns what the page shows."""
     # Preserve the local laptop path; verify Groq answers by default.
     if judge is None:
@@ -51,11 +53,48 @@ def run_request(question: str, user: dict, audit, *, image: bytes | None = None,
     with connect() as conn:
         graph, prompt, model = build_agent(conn, timeout_s, judge=judge, backend=backend)
         with collect() as calls:
-            out = run_agent(graph, question, user, image=image, equipment_id=equipment_id)
+            scope = {} if manual_id is None else {"manual_id": manual_id}
+            out = run_agent(graph, question, user, image=image, equipment_id=equipment_id, **scope)
     elapsed = time.time() - t0
     rid = audit.log_request(out, user, question, elapsed, prompt=prompt["version"], model=model, judge=judge)
     return {"out": out, "question": question, "elapsed": elapsed, "request_id": rid, "prompt": prompt["version"],
             "model": model, "calls": calls}
+
+
+def list_manuals(conn, groups: list[str]) -> dict[str, str]:
+    """Only supported, indexed manuals with at least one ACL-visible element."""
+    if not groups:
+        return {}
+    rows = conn.execute(
+        "SELECT DISTINCT d.document_id, d.title FROM documents d "
+        "WHERE d.document_id = ANY(%s) AND EXISTS (SELECT 1 FROM elements e "
+        "WHERE e.document_id=d.document_id AND e.revision=d.revision AND e.acl_groups && %s::text[]) "
+        "ORDER BY d.document_id, d.title", ([PRIMARY, SECONDARY], list(groups))).fetchall()
+    by_id = dict(rows)
+    return {doc: by_id[doc] for doc in (PRIMARY, SECONDARY) if doc in by_id}
+
+
+def manual_catalog(user: dict) -> dict[str, str]:
+    if not user.get("id") or not user.get("groups"):
+        return {}
+    with connect() as conn:
+        return list_manuals(conn, user["groups"])
+
+
+def may_read_tickets(user: dict) -> bool:
+    groups = user.get("groups")
+    return bool(user.get("id") and isinstance(groups, (list, tuple, set, frozenset))
+                and set(groups) & ticket_service.READ_GROUPS)
+
+
+def ticket_catalog(user: dict) -> list[dict]:
+    """Server-side authenticated read, not a new agent tool or a write path."""
+    if not may_read_tickets(user):
+        raise PermissionError("ticket history access denied")
+    secret = secret_from_env()
+    token = mint_auth_token(user["id"], list(user["groups"]), secret)
+    with connect() as conn:
+        return ticket_service.list_tickets(conn, secret, token)
 
 
 def fetch_element(conn, groups: list[str], document_id: str, element_id: str) -> dict | None:
@@ -69,6 +108,40 @@ def fetch_element(conn, groups: list[str], document_id: str, element_id: str) ->
     page, modality, text, image_path, description = row
     return {"page": page, "modality": modality, "text": text or "", "image_path": image_path,
             "description": description}
+
+
+def ticket_document(result: dict | None, user: dict) -> str | None:
+    """A completed, single-manual answer is required before assigning an asset."""
+    if not result or not result.get("request_id") or not may_create_ticket(user):
+        return None
+    out, final = result["out"], result["out"]["final"]
+    docs = set(out.get("document_ids") or ()) | {c.document_id for c in final.citations}
+    if final.status != "answered" or not final.citations or len(docs) != 1:
+        return None
+    doc = next(iter(docs))
+    return doc if doc in (PRIMARY, SECONDARY) else None
+
+
+def bind_ticket_asset(result: dict, user: dict, equipment_id: str) -> dict | None:
+    """Attach an operator-confirmed asset to a ticket-only copy of an answer.
+
+    A PDF identifies a manual, not an installed device. Never manufacture an
+    asset from a manual ID, override an existing asset, or reuse another asset's
+    ticket history. The original answer and its audited request are unchanged.
+    """
+    doc = ticket_document(result, user)
+    if doc is None:
+        return None
+    out = result["out"]
+    eq = resolve_asset(result["question"], equipment_id) if equipment_id else None
+    if not eq or equipment_documents(eq) != (doc,):
+        return None
+    original = out.get("equipment_id")
+    if original is not None and asset_id(original) != eq:
+        return None
+    bound = {**result, "out": {**out, "equipment_id": eq,
+                              "tickets": out.get("tickets") if original is not None else []}}
+    return bound if draft_for(bound, user) else None
 
 
 def draft_for(result: dict, user: dict | None = None):
