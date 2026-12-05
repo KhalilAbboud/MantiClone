@@ -11,6 +11,10 @@ class AgentState(TypedDict, total=False):
     image: bytes | None  # the technician's photo
     observations: dict | None  # what the photo shows, unverified; e.g. {"alarm_code": "AL-01"}
     visual_match: dict  # document-qualified, server-generated visual result (near_duplicate or tentative clip)
+    vision_status: str  # cloud request status; no pixels in the audit/trace
+    cloud_photo_text: str  # unverified cloud transcription, never local OCR
+    cloud_photo_hint: str  # filtered search hint only
+    cloud_photo_reference: bool  # tentative match cannot authorize a ticket
     photo_text: str  # text read on the photo (OCR and, when a vision model is available, its transcription)
     reported_observation_text: str  # safety-only: observations before photo analysis overwrites fields
     deadline: float

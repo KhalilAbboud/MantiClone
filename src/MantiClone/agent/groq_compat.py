@@ -3,9 +3,11 @@ Only temperature=0 is forwarded; options/stream are ignored (output limit and re
 and GROQ_REASONING). A 429 is retried after the server's retry-after (2 retries, 75 s of waiting at most); anything else,
 413 included, is raised at once. Ollama's `format` (a JSON schema it enforces) becomes JSON
 mode plus the schema written into the system message: JSON mode alone guarantees valid JSON, not the field names.
+The explicit vision path has its own bounded Qwen request, with no automatic retries.
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -17,10 +19,17 @@ DEFAULT_MAX_TOKENS, DEFAULT_REASONING = 2000, "low"
 MAX_RETRIES, MAX_TOTAL_WAIT = 2, 75.0
 DEFAULT_PROMPT_TOKENS, DEFAULT_REQUEST_TOKENS = 3500, 6000
 REQUEST_HEADROOM = 256
+GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+VISION_IMAGE_TOKENS = 2048  # Groq vision docs: one image
+VISION_MAX_COMPLETION = 768
+VISION_TIMEOUT_S = 20.0
+VISION_MAX_JPEG_BYTES = 2 * 1024 * 1024
 
 
 def _prepared_messages(messages: list[dict], schema: dict | None) -> list[dict]:
-    """Exactly the text sent to Groq, including the schema; never send images."""
+    """Text portion only, including the schema; never forward multimodal content implicitly."""
+    if any(not isinstance(m.get("content", ""), str) for m in messages):
+        raise ValueError("multimodal content requires the explicit vision path")
     messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]
     return _with_schema(messages, schema) if isinstance(schema, dict) else messages
 
@@ -104,7 +113,9 @@ class GroqCompat:
     def groq_budget(self) -> GroqBudget:
         return GroqBudget.from_env()
 
-    def chat(self, model: str, messages: list[dict], format=None, options=None, **_) -> _ChatResp:
+    def chat(self, model: str, messages: list[dict], format=None, options=None, *, vision: bool = False, **_) -> _ChatResp:
+        if vision:
+            return self._chat_vision(model, messages, format)
         kwargs = {}
         messages = _prepared_messages(messages, format)
         if isinstance(format, dict):
@@ -116,6 +127,42 @@ class GroqCompat:
         resp = self._create(model=model, messages=messages, temperature=0, **kwargs)
         choice = resp.choices[0]  # "length" in finish_reason means the answer was cut off
         return _ChatResp(choice.message.content or "", getattr(choice, "finish_reason", None), _usage(resp))  # may be empty
+
+
+    def _chat_vision(self, model, messages, schema) -> _ChatResp:
+        """One explicitly authorized vision request; ordinary chat never forwards images.
+
+        Do not inherit synthesis reasoning or 429 retries: OCR/CLIP can continue
+        if vision is unavailable. Charge the documented per-image input cost.
+        """
+        if model != GROQ_VISION_MODEL or not isinstance(schema, dict):
+            raise ValueError("unsupported vision model or missing observation schema")
+        if any(not isinstance(m.get("content"), str) for m in messages):
+            raise ValueError("vision accepts text and a single prepared JPEG only")
+        images = [(i, image) for i, m in enumerate(messages) for image in (m.get("images") or [])]
+        if len(images) != 1:
+            raise ValueError("vision requires exactly one image")
+        index, image = images[0]
+        if (messages[index].get("role") != "user" or not isinstance(image, bytes)
+                or not image.startswith(b"\xff\xd8") or len(image) > VISION_MAX_JPEG_BYTES):
+            raise ValueError("invalid prepared vision image")
+        budget = self.groq_budget()
+        reserve = min(VISION_MAX_COMPLETION, budget.completion_tokens)
+        estimated = estimate_prompt_tokens(messages, schema) + VISION_IMAGE_TOKENS
+        if estimated > min(budget.prompt_tokens, budget.request_tokens - reserve - REQUEST_HEADROOM):
+            raise ValueError("vision request exceeds configured token budget")
+        prepared = _prepared_messages(messages, schema)
+        # _with_schema may prepend a system message when none was supplied.
+        index += len(prepared) - len(messages)
+        prepared[index]["content"] = [
+            {"type": "text", "text": prepared[index]["content"]},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")}},
+        ]
+        resp = self._c.chat.completions.create(model=model, messages=prepared, temperature=0,
+                                               response_format={"type": "json_object"}, reasoning_effort="none",
+                                               max_completion_tokens=reserve, timeout=VISION_TIMEOUT_S)
+        choice = resp.choices[0]
+        return _ChatResp(choice.message.content or "", getattr(choice, "finish_reason", None), _usage(resp))
 
 
 def _int_env(name: str, default: int) -> int:

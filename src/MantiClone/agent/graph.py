@@ -22,7 +22,7 @@ from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route
 from MantiClone.retrieval.visual_match import VisualMatch
 
 from .guard import filter_evidence, filter_observations, filter_tickets
-from .photo_match import best_match, tokens
+from .photo_match import best_match, element_text, tokens
 from .reply_language import english_reply
 from .state import AgentState
 from .safety import alarm_codes, hard_stop, led_clarification, observation_text, triage
@@ -77,6 +77,7 @@ class Deps:
     document_router: Callable[[str, str | None, dict | None], DocumentScope] | None = None
     claim_judge: Callable[..., ClaimReview] | None = None
     match_photo: Callable[..., VisualMatch | None] | None = None
+    cloud_vision: bool = False  # model-derived text is a hint, never a scope or asset identifier
 
 
 def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
@@ -112,14 +113,36 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                 texts.append(deps.ocr(state["image"]))
             except Exception as e:
                 notes.append(f"lecture OCR de la photo impossible ({type(e).__name__})")
-        if deps.analyze and not out_of_budget(state):
+        # Avoid uploading a photo when we already know the safety gate will stop.
+        # Keep the local Ollama path unchanged. Cloud observations stay separate
+        # from OCR and operator evidence, and cannot silently re-route a request.
+        cloud_stop = deps.cloud_vision and hard_stop(state["question"], obs,
+                        extra_observed_text="\n".join(t or "" for t in texts), english=english(state))
+        cloud_allowed = not deps.cloud_vision or (state["user"].get("id") and not cloud_stop)
+        if deps.cloud_vision:
+            update["vision_status"] = "skipped"
+        if deps.analyze and cloud_allowed and not out_of_budget(state):
             update["llm_calls"] += 1
             try:
                 vlm = deps.analyze(state["image"])
-                obs.update(vlm)
-                texts += [t for t in vlm.get("visible_text") or [] if isinstance(t, str)]
+                if deps.cloud_vision:
+                    # Preserve raw critical signals even if the injection guard removes them.
+                    reported = "\n".join((reported, observation_text(vlm)))
+                    clean, rejected = filter_observations(vlm)
+                    notes.extend(rejected)
+                    clean = _clean_value(clean)
+                    obs["cloud_vision"] = clean
+                    visible = "\n".join(clean.get("visible_text") or [])
+                    update["cloud_photo_text"] = visible
+                    update["cloud_photo_hint"] = " ".join((visible, clean.get("notes") or ""))[:300]
+                    update["vision_status"] = "completed"
+                else:
+                    obs.update(vlm)
+                    texts += [t for t in vlm.get("visible_text") or [] if isinstance(t, str)]
             except Exception as e:  # model, transport or schema failure
                 notes.append(f"analyse de la photo par le modèle impossible ({type(e).__name__})")
+                if deps.cloud_vision:
+                    update["vision_status"] = "failed"
         lines = dict.fromkeys(line.strip() for t in texts for line in (t or "").splitlines() if line.strip())
         photo_text = "\n".join(lines)
         if photo_text:
@@ -152,6 +175,20 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         found, _ = best_match(text, state["evidence"], alarm_codes(text))
         if found is not None:
             return {"trace": ["photo_gate"], "observations": {**(state.get("observations") or {}), "matched_element": found.element_id}}
+        # A transcription made by a cloud model can supply a *tentative* reference
+        # when local OCR and visual matching failed. A description alone is not
+        # a match; require an actual transcribed code or multiple matching words.
+        cloud_text = state.get("cloud_photo_text") or ""
+        cloud_codes = alarm_codes(cloud_text)
+        if cloud_codes or len(tokens(cloud_text)) >= 2:
+            candidate, score = best_match(cloud_text, state["evidence"], cloud_codes)
+            if candidate is not None and (cloud_codes & alarm_codes(element_text(candidate)) or
+                    (score >= .75 and len(tokens(cloud_text) & tokens(element_text(candidate))) >= 2)):
+                return {"trace": ["photo_gate"], "cloud_photo_reference": True,
+                        "evidence": [candidate, *[e for e in state["evidence"] if evidence_key(e) != evidence_key(candidate)]],
+                        "observations": {**(state.get("observations") or {}), "cloud_reference": {
+                            "document_id": candidate.document_id, "element_id": candidate.element_id,
+                            "confirmed": False}}}
         if english(state):
             if not tokens(text):
                 question = ("I cannot read text on this image to find it in the documents. "
@@ -213,6 +250,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     def retrieve(state: AgentState):
         code = (state.get("observations") or {}).get("alarm_code")
         query = " ".join(x for x in (state["question"], code, (state.get("photo_text") or "")[:300]) if x)  # the photo's text is a query too
+        if state.get("cloud_photo_hint"):
+            query += " " + state["cloud_photo_hint"]
         scope = state.get("document_ids")
         kw = {} if scope is None else {"document_ids": scope}
         visual, visual_hits, visual_notes = {}, [], []
@@ -323,6 +362,10 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                 if visual and not any(evidence_key(e) == (visual["document_id"], visual["element_id"])
                                       for e in prepared.evidence):
                     raise PromptTooLong("matched figure does not fit in the synthesis context")
+                cloud_ref = (obs or {}).get("cloud_reference") or {}
+                if state.get("cloud_photo_reference") and not any(
+                        evidence_key(e) == (cloud_ref.get("document_id"), cloud_ref.get("element_id")) for e in prepared.evidence):
+                    raise PromptTooLong("tentative visual reference does not fit in the synthesis context")
                 if set(scope) - {e.document_id for e in prepared.evidence}:
                     raise PromptTooLong("le contexte ne contient pas toutes les sources documentaires demandées")
                 update["llm_calls"] = state["llm_calls"] + 1
@@ -473,12 +516,17 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def respond(state: AgentState):
         draft = state["draft"]
-        if (state.get("visual_match") or {}).get("method") == "clip" and draft.status in ("answered", "partial"):
+        cloud_reference = state.get("cloud_photo_reference", False)
+        if ((state.get("visual_match") or {}).get("method") == "clip" or cloud_reference) and draft.status in ("answered", "partial"):
             # A successful fact check of reference text does not verify the photo.
             # Keep the caveat visible and block ticket preparation from a candidate.
             note = ("CLIP returned a visually similar reference; the identity and state of the uploaded equipment are not confirmed."
                     if english(state) else
                     "CLIP a trouvé une référence visuellement similaire ; l'identité et l'état de l'équipement photographié ne sont pas confirmés.")
+            if cloud_reference:
+                note = ("The vision model transcribed a possible reference; the identity and state of the uploaded equipment are not confirmed."
+                        if english(state) else
+                        "Le modèle de vision a transcrit une référence possible ; l'identité et l'état de l'équipement photographié ne sont pas confirmés.")
             draft = AnswerOut.model_validate({**draft.model_dump(), "status": "partial",
                 "answer": note + "\n\n" + draft.answer, "proposed_ticket": None,
                 "uncertainties": list(dict.fromkeys([*draft.uncertainties, note]))})

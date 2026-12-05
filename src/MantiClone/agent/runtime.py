@@ -10,6 +10,7 @@ from MantiClone.generation.judge import make_judge_fn
 from MantiClone.generation.claim_review import make_claim_judge
 from MantiClone.generation.synthesize import make_synthesize_fn
 from MantiClone.generation.vision import make_analyze_fn
+from MantiClone.generation.cloud_vision import make_cloud_analyze_fn
 from MantiClone.ingest.load import default_embedder
 from MantiClone.mcp_server.auth import mint_auth_token, secret_from_env
 
@@ -70,7 +71,7 @@ def make_client(backend: str = "ollama"):
 
 def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True, clip: bool | None = None,
                 images: int | None = None, backend: str = "ollama", adaptive_retrieval: bool | None = None,
-                photo_clip: bool | None = None):
+                photo_clip: bool | None = None, groq_vision: bool | None = None):
     """Returns (graph, prompt, model). The spec's 60 s timeout assumes a GPU; a laptop needs minutes."""
     client, model = make_client(backend=backend)
     prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', ANSWER_PROMPT_DEFAULT)}")
@@ -81,14 +82,19 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
         photo_clip = os.environ.get("MAINTIDOC_CLIP_PHOTO", "0") == "1"
     if images is None:  # figures sent to the answer model: off until measured (MAINTIDOC_IMAGES=1), at most 2
         images = int(os.environ.get("MAINTIDOC_IMAGES", "0"))
-    images = 0 if backend == "groq" else max(0, min(images, 2))  # Groq's model has no vision: figures are not sent
+    images = 0 if backend == "groq" else max(0, min(images, 2))  # Groq synthesis stays text-only: no manual images sent
     retrieve = make_retrieve_fn(conn, default_embedder(), clip_text=text_encoder()) if clip else make_retrieve_fn(conn, default_embedder())
     try:  # a photo is read with OCR whatever the model: it needs only Tesseract
         ocr_fn, _ = tesseract_ocr()
     except (RuntimeError, ImportError):
         ocr_fn = None
-    # Groq's model has no vision: the photo is then read by OCR alone
-    analyze = None if backend == "groq" else make_analyze_fn(client, model, load_prompt("visual_analysis_v1"))
+    if groq_vision is None:
+        groq_vision = os.environ.get("MAINTIDOC_GROQ_VISION", "0") == "1"
+    cloud_vision = backend == "groq" and groq_vision
+    if cloud_vision:
+        analyze = make_cloud_analyze_fn(client, load_prompt("visual_analysis_v2"))
+    else:
+        analyze = None if backend == "groq" else make_analyze_fn(client, model, load_prompt("visual_analysis_v1"))
     v4 = prompt.get("version") == "v4"
     judge_version = os.environ.get("JUDGE_PROMPT", "v3" if v4 and backend == "groq" else "v2")
     claim_judge = legacy_judge = None
@@ -101,7 +107,7 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
     deps = Deps(retrieve, make_synthesize_fn(client, model, prompt, images=images), analyze,
                 judge=legacy_judge, claim_judge=claim_judge,
                 fetch_tickets=fetch_tickets, ocr=ocr_fn, document_router=route_documents,
-                match_photo=make_photo_match_fn(conn, clip_enabled=photo_clip))
+                match_photo=make_photo_match_fn(conn, clip_enabled=photo_clip), cloud_vision=cloud_vision)
     if adaptive_retrieval is None:
         adaptive_retrieval = prompt.get("version") == "v4" and os.environ.get("MAINTIDOC_ADAPTIVE_RETRIEVAL", "1") == "1"
     return build_graph(deps, AgentConfig(timeout_s=timeout_s, localize_replies=prompt.get("version") == "v4",

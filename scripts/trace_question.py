@@ -23,8 +23,8 @@ class Tap:
         t0 = time.time()
         schema = kw.get("format") or {}
         title = schema.get("title", "") if isinstance(schema, dict) else ""
-        record = {"messages": kw.get("messages") or [], "schema": bool(schema),
-                  "kind": "claim review" if title in ("ClaimReview", "UnitReview") else ("legacy review" if title == "JudgeOut" else "synthesis"),
+        record = {"messages": [{k: v for k, v in m.items() if k != "images"} for m in (kw.get("messages") or [])], "schema": bool(schema),
+                  "kind": "cloud vision" if title == "CloudPhotoObservations" else "vision" if title == "PhotoObservations" else "claim review" if title in ("ClaimReview", "UnitReview") else ("legacy review" if title == "JudgeOut" else "synthesis"),
                   "model": kw.get("model")}
         try:
             res = self._client.chat(**kw)
@@ -48,6 +48,13 @@ def run_trace(graph, tap: Tap, question: str, equipment: str | None = None, *, i
 
 def _parse(content: str, kind="synthesis") -> str:
     try:
+        if kind in ("vision", "cloud vision"):
+            if kind == "cloud vision":
+                from MantiClone.generation.cloud_vision import CloudPhotoObservations as ObservationSchema
+            else:
+                from MantiClone.generation.vision import PhotoObservations as ObservationSchema
+            obs = ObservationSchema.model_validate_json(content)
+            return f"OK readable={obs.readable} labels={len(obs.visible_text)}"
         if kind == "claim review":
             # Keep parsing historical claim-review traces as well as the numbered protocol.
             try:
@@ -62,7 +69,7 @@ def _parse(content: str, kind="synthesis") -> str:
             return f"OK citation verdicts={len(review.verdicts)}"
         return f"OK status={AnswerOut.model_validate_json(content or '').status}"
     except Exception as e:  # shown, not raised: this is a diagnostic
-        return "INVALID " + " ".join(str(e).split())[:140]
+        return "INVALID " + (type(e).__name__ if kind in ("vision", "cloud vision") else " ".join(str(e).split())[:140])
 
 
 def render(trace: dict) -> str:
@@ -93,6 +100,8 @@ def render(trace: dict) -> str:
         lines.append(f"  {i:>2} {e.document_id}/{e.element_id:<14} {e.modality:<9} p{e.page:<3} {len(e.text):>5} chars  ({e.why})  [{mark}]")
     if out.get("document_ids") is not None:
         lines.insert(2, f"DOCUMENT SCOPE: {', '.join(out['document_ids']) or 'none'} ({out.get('document_route', '-')})")
+    if out.get("vision_status"):
+        lines.insert(2, "CLOUD VISION: " + out["vision_status"] + " (observations unverified)")
     if visual := out.get("visual_match"):
         lines.insert(2, f"VISUAL MATCH: {visual['document_id']}/{visual['element_id']} p{visual['page']} similarity={visual['score']:.4f} method={visual.get('method', 'near_duplicate')}")
     searches = out.get("retrieval_queries") or []
@@ -110,9 +119,10 @@ def render(trace: dict) -> str:
     technical = False
     for n, c in enumerate(calls, 1):
         res = c["res"]
+        kind = c.get("kind", "synthesis")
         if res is None:
-            technical = True
-            lines.append(f"MODEL CALL {n} ({c['seconds']:.1f}s): error={c['error']} | HTTP status={c['status_code']}")
+            technical = technical or kind not in ("vision", "cloud vision")
+            lines.append(f"MODEL CALL {n} ({c['seconds']:.1f}s): error={c['error']} | HTTP status={c['status_code']} | stage={kind} | model={c.get('model', '-')}")
             continue
         content = res.message.content or ""
         reason = getattr(res, "finish_reason", None) or getattr(res, "done_reason", None)
@@ -120,13 +130,16 @@ def render(trace: dict) -> str:
                                                 "completion_tokens": getattr(res, "eval_count", None)}
         sys_chars = sum(len(m["content"]) for m in c["messages"] if m["role"] == "system")
         usr_chars = sum(len(m["content"]) for m in c["messages"] if m["role"] != "system")
-        kind = c.get("kind", "synthesis")
         parsed = _parse(content, kind)
-        technical = technical or parsed.startswith("INVALID") or reason == "length"
+        technical = technical or (kind not in ("vision", "cloud vision") and (parsed.startswith("INVALID") or reason == "length"))
+        previews = (["  image observation output omitted (unverified photo data)"] if kind in ("vision", "cloud vision") else
+                    [f"  output head: {content[:200]!r}", f"  output tail: {content[-120:]!r}"])
         lines += [f"MODEL CALL {n} ({c['seconds']:.1f}s): finish_reason={reason} | usage={usage} | schema sent={c['schema']} | stage={kind} | model={c.get('model', '-')}",
                   f"  prompt: system {sys_chars} chars + user {usr_chars} chars | output {len(content)} chars",
-                  f"  output head: {content[:200]!r}", f"  output tail: {content[-120:]!r}", f"  parse: {parsed}"]
+                  *previews, f"  parse: {parsed}"]
     notes = []
+    if out.get("vision_status") == "failed":
+        notes.append("cloud vision failed; local OCR and image retrieval remained available")
     if out.get("retrieval_error"):
         notes.append(out["retrieval_error"])
     if not evidence and not out.get("retrieval_error"):

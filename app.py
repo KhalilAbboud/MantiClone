@@ -1,6 +1,7 @@
 """MaintiDoc: authenticated documentary chat and an explicit ticket workspace.
 Run (repo root): $env:PYTHONPATH="src"; uv run streamlit run app.py
 """
+import os
 import time
 from pathlib import Path
 
@@ -89,6 +90,8 @@ with chat_tab:
                                      disabled=not catalog_ok)
         manual_id = None if manual_choice == "__auto__" else manual_choice
         question = st.text_area("Question ou symptôme", height=100)
+        if backend == "groq" and os.environ.get("MAINTIDOC_GROQ_VISION") == "1":
+            st.caption("Vision Groq activée : les photos soumises sont envoyées à Groq pour analyse. Ne joignez pas de données confidentielles.")
         upload = st.file_uploader("Photo du panneau (facultatif)", type=["png", "jpg", "jpeg"])
         demo = st.selectbox("ou photo de démonstration (SAN)", list(DEMO_PHOTOS))
         go = st.form_submit_button("Lancer", disabled=not catalog_ok)
