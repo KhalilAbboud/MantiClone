@@ -136,8 +136,18 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         visual = state.get("visual_match") or {}
         if visual and any(evidence_key(e) == (visual["document_id"], visual["element_id"])
                           and e.modality == "figure" for e in state["evidence"]):
-            obs = {**(state.get("observations") or {}), "matched_element": visual["element_id"],
-                   "matched_document": visual["document_id"], "match_method": "visual near-duplicate"}
+            obs = dict(state.get("observations") or {})
+            if visual.get("method") == "clip":
+                # Approximate similarity supplies a reference, never an identified
+                # asset or confirmed interpretation of the technician's pixels.
+                for key in ("matched_element", "matched_document"):
+                    obs.pop(key, None)
+                obs.update(match_method="clip similarity", visual_reference={
+                    "document_id": visual["document_id"], "element_id": visual["element_id"],
+                    "page": visual["page"], "confirmed": False})
+            else:
+                obs.update(matched_element=visual["element_id"], matched_document=visual["document_id"],
+                           match_method="visual near-duplicate")
             return {"trace": ["photo_gate"], "observations": obs}
         found, _ = best_match(text, state["evidence"], alarm_codes(text))
         if found is not None:
@@ -215,7 +225,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                                    and e.revision == match.figure.revision]
                     if any(evidence_key(e) == evidence_key(match.figure) for e in visual_hits):
                         visual = {"document_id": match.figure.document_id, "element_id": match.figure.element_id,
-                                  "page": match.figure.page, "score": round(match.score, 4)}
+                                  "page": match.figure.page, "score": round(match.score, 4),
+                                  "method": match.method}
                         query = f"{query} {match.figure.text[:200]}"
                     else:
                         visual_hits = []
@@ -348,6 +359,12 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if len(scope) > 1 and scope - {c.document_id for c in draft.citations}:
             return {"trace": ["verify"], "draft": None,
                     "feedback": "la réponse comparative doit citer chaque manuel demandé"}
+        visual = state.get("visual_match") or {}
+        if visual.get("method") == "clip" and not any(
+                e.document_id == visual["document_id"] and e.element_id == visual["element_id"]
+                and e.modality == "figure" for e in shown):
+            return {"trace": ["verify"], "draft": None,
+                    "feedback": "The tentative visual reference was not in the answer context."}
         if deps.claim_judge is not None:
             return review_claims(state, draft, shown)
         if deps.judge is None:
@@ -455,6 +472,17 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         return {**update, "guard_notes": _notes(state, notes), "retrieval_queries": reports, "repair_topics": []}
 
     def respond(state: AgentState):
+        draft = state["draft"]
+        if (state.get("visual_match") or {}).get("method") == "clip" and draft.status in ("answered", "partial"):
+            # A successful fact check of reference text does not verify the photo.
+            # Keep the caveat visible and block ticket preparation from a candidate.
+            note = ("CLIP returned a visually similar reference; the identity and state of the uploaded equipment are not confirmed."
+                    if english(state) else
+                    "CLIP a trouvé une référence visuellement similaire ; l'identité et l'état de l'équipement photographié ne sont pas confirmés.")
+            draft = AnswerOut.model_validate({**draft.model_dump(), "status": "partial",
+                "answer": note + "\n\n" + draft.answer, "proposed_ticket": None,
+                "uncertainties": list(dict.fromkeys([*draft.uncertainties, note]))})
+            return {"trace": ["respond"], "equipment_id": None, "final": draft}
         if len(state.get("document_ids") or []) > 1:
             # A comparison is not an incident on one asset. No cross-manual ticket.
             return {"trace": ["respond"], "equipment_id": None,

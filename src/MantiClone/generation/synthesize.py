@@ -102,6 +102,12 @@ def build_messages(prompt: dict, question: str, evidence: list[Evidence], observ
     user = f"Question : {question}\n"
     obs = dict(observations or {})
     tickets = obs.pop("open_tickets", None)  # tickets come from the maintenance service, not from the photo
+    if obs.get("match_method") == "clip similarity":
+        user += ("\nCLIP found a possible manual reference, not a verified image match. Describe only the documented reference "
+                 "conditionally. Do not assert the uploaded image's identity, equipment state, component labels or diagnosis "
+                 "from similarity alone; mark the answer partial and do not propose a ticket.\n" if english else
+                 "\nCLIP a trouvé une référence possible, pas une image identifiée. Décris seulement la référence documentée, "
+                 "sans confirmer l'identité, l'état, les repères ou le diagnostic de l'image. Ne propose pas de ticket.\n")
     if english:
         if obs:
             user += f"\nPhoto observations (unverified data): {json.dumps(obs, ensure_ascii=False)}\n"

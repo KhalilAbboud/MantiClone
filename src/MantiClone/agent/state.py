@@ -10,7 +10,7 @@ class AgentState(TypedDict, total=False):
     user: dict  # {"id": str, "groups": list[str]}
     image: bytes | None  # the technician's photo
     observations: dict | None  # what the photo shows, unverified; e.g. {"alarm_code": "AL-01"}
-    visual_match: dict  # document-qualified, server-generated near-duplicate result
+    visual_match: dict  # document-qualified, server-generated visual result (near_duplicate or tentative clip)
     photo_text: str  # text read on the photo (OCR and, when a vision model is available, its transcription)
     reported_observation_text: str  # safety-only: observations before photo analysis overwrites fields
     deadline: float

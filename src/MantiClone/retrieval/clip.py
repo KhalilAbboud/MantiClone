@@ -1,11 +1,18 @@
 """CLIP: pictures and sentences in one 512-dimensional space, for image search next to the text indexes.
 Images: clip-ViT-B-32. Questions: the multilingual (French) text encoder trained to land in that same space.
 Both download from Hugging Face the first time and run on CPU."""
+import hashlib
 import io
+import re
 
 IMAGE_MODEL = "clip-ViT-B-32"
 TEXT_MODEL = "sentence-transformers/clip-ViT-B-32-multilingual-v1"
 DIM = 512
+
+
+def image_key(data: bytes, engine: str = IMAGE_MODEL) -> str:
+    """Cache identity shared by index writer and photo search."""
+    return f"{hashlib.sha256(data).hexdigest()[:16]}.{re.sub(r'\W+', '_', engine)}"
 
 
 def image_encoder():

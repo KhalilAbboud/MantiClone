@@ -94,7 +94,7 @@ def render(trace: dict) -> str:
     if out.get("document_ids") is not None:
         lines.insert(2, f"DOCUMENT SCOPE: {', '.join(out['document_ids']) or 'none'} ({out.get('document_route', '-')})")
     if visual := out.get("visual_match"):
-        lines.insert(2, f"VISUAL MATCH: {visual['document_id']}/{visual['element_id']} p{visual['page']} similarity={visual['score']:.4f}")
+        lines.insert(2, f"VISUAL MATCH: {visual['document_id']}/{visual['element_id']} p{visual['page']} similarity={visual['score']:.4f} method={visual.get('method', 'near_duplicate')}")
     searches = out.get("retrieval_queries") or []
     if searches:
         retained = {(e.document_id, e.element_id) for e in evidence}

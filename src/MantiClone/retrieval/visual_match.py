@@ -25,6 +25,7 @@ class VisualMatch:
     figure: Evidence
     context: list[Evidence]
     score: float
+    method: str = "near_duplicate"
 
 
 def signature(data: bytes) -> tuple[np.ndarray, np.ndarray] | None:
@@ -105,13 +106,16 @@ def make_visual_match_fn(conn):
         if result is None:
             return None
         figure, score = result
-        # The actual caption and same-page text supply labels/procedure, not
-        # an invented explanation of the pixels. Stay within the revision.
-        nearby = conn.execute(
-            f"SELECT {COLS} FROM elements WHERE document_id=%s AND revision=%s AND page=%s "
-            "AND modality IN ('text','table_row') AND acl_groups && %s ORDER BY id LIMIT 6",
-            (figure.document_id, figure.revision, figure.page, list(groups))).fetchall()
-        context = [_evidence(r, f"same page as matched {figure.element_id}") for r in nearby
-                   if r[1] == figure.document_id and r[2] == figure.revision and r[3] == figure.page]
-        return VisualMatch(figure, context, score)
+        return VisualMatch(figure, same_page_context(conn, figure, groups), score)
     return match
+
+
+def same_page_context(conn, figure, groups, *, tentative=False):
+    """Same authorized document/revision/page only; reusable by CLIP lookup."""
+    nearby = conn.execute(
+        f"SELECT {COLS} FROM elements WHERE document_id=%s AND revision=%s AND page=%s "
+        "AND modality IN ('text','table_row') AND acl_groups && %s ORDER BY id LIMIT 6",
+        (figure.document_id, figure.revision, figure.page, list(groups))).fetchall()
+    return [_evidence(r, f"same page as {'visual reference' if tentative else 'matched'} {figure.element_id}") for r in nearby
+            if r[1] == figure.document_id and r[2] == figure.revision and r[3] == figure.page
+            and r[4] in ("text", "table_row")]
