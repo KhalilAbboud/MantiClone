@@ -232,8 +232,10 @@ def test_the_local_backend_has_a_vision_model_and_groq_reads_photos_with_ocr_alo
     monkeypatch.setattr(runtime, "tesseract_ocr", lambda: ("OCR-FN", "tag"))
     runtime.build_agent(None, backend="ollama")
     assert seen["deps"].analyze is not None and seen["deps"].ocr == "OCR-FN"
-    runtime.build_agent(None, backend="groq")
+    # This legacy test covers the explicit OCR-only configuration, even if .env enables vision.
+    runtime.build_agent(None, backend="groq", groq_vision=False)
     assert seen["deps"].analyze is None and seen["deps"].ocr == "OCR-FN"
+    assert not seen["deps"].cloud_vision
 
 
 @pytest.mark.parametrize("error", [RuntimeError("Tesseract is not installed"), ImportError("pytesseract")])

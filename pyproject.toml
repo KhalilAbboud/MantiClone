@@ -8,8 +8,10 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "langchain-core>=1.7.6",
     "langchain-mcp-adapters>=0.3.1",
     "langgraph>=1.2.20",
+    "langsmith>=0.14.17",
     "mcp>=2,<3",
     "ollama>=0.6.3",
     "openai>=3.57.0",
