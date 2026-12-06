@@ -1,0 +1,1 @@
+{"id": "J07", "reason": "provider returned HTTP 429", "attempts": [{"model": "qwen/qwen3.8-27b", "reserved_tokens": 3463, "usage_tokens": null, "http_status": 429}], "quota_wait_s": 0.0, "at": 1796570172.472888}
