@@ -1,0 +1,1 @@
+{"id": "B15", "reason": "NVIDIA transport failed (APITimeoutError)", "attempts": [{"model": "nvidia/nemotron-3-ultra-550b-a55b", "reserved_tokens": 4463, "usage_tokens": null, "http_status": null}], "quota_wait_s": 0.0, "at": 1796651377.0186176}

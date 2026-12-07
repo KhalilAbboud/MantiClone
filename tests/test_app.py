@@ -265,7 +265,7 @@ def test_the_backend_selector_defaults_to_ollama_and_its_choice_reaches_the_run(
     env.monkeypatch.setattr(app_support, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
     box = lambda at: next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle"))
     at = login()
-    assert list(box(at).options) == ["ollama", "groq", "cloudflare", "nvidia"] and box(at).value == "ollama"
+    assert list(box(at).options) == ["ollama", "groq", "cloudflare", "nvidia", "gemini", "gemma", "zai", "openrouter"] and box(at).value == "ollama"
     ask(at)
     assert seen["backend"] == "ollama"
     box(at).select("groq").run()  # the widgets are rebuilt after every run: look the selector up again
@@ -392,3 +392,52 @@ def test_nvidia_selector_uses_only_explicit_nvidia_runner(env):
     at = ask(at)
     assert seen["backend"] == "nvidia" and not at.exception
     assert any("NVIDIA" in c.value for c in at.caption)
+
+
+def test_gemini_selector_uses_only_explicit_gemini_runner(env):
+    from gemini_provider import backend as gm
+    seen = {}
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: pytest.fail("unexpected old provider"))
+    env.monkeypatch.setattr(gm, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
+    at = login()
+    next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle")).select("gemini").run()
+    at = ask(at)
+    assert seen["backend"] == "gemini" and not at.exception
+    assert any("Gemini" in c.value for c in at.caption)
+
+
+def test_gemma_selector_uses_only_explicit_gemma_runner(env):
+    from gemma_provider import backend as gm
+    seen = {}
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: pytest.fail("unexpected old provider"))
+    env.monkeypatch.setattr(gm, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
+    at = login()
+    next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle")).select("gemma").run()
+    at = ask(at)
+    assert seen["backend"] == "gemma" and not at.exception
+    assert any("Gemma" in c.value for c in at.caption)
+
+
+
+def test_zai_selector_uses_only_explicit_zai_runner(env):
+    from zai_provider import backend as za
+    seen = {}
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: pytest.fail("unexpected old provider"))
+    env.monkeypatch.setattr(za, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
+    at = login()
+    next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle")).select("zai").run()
+    at = ask(at)
+    assert seen["backend"] == "zai" and not at.exception
+    assert any("Z.ai" in c.value for c in at.caption)
+
+
+def test_openrouter_selector_uses_only_explicit_openrouter_runner(env):
+    from openrouter_provider import backend as op
+    seen = {}
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: pytest.fail("unexpected old provider"))
+    env.monkeypatch.setattr(op, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
+    at = login()
+    next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle")).select("openrouter").run()
+    at = ask(at)
+    assert seen["backend"] == "openrouter" and not at.exception
+    assert any("OpenRouter" in c.value for c in at.caption)

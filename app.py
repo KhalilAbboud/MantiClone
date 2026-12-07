@@ -29,6 +29,34 @@ except ModuleNotFoundError as exc:
         raise
     NvidiaConfigError = ConfigError
     run_nvidia_request = None
+try:
+    from gemini_provider.backend import GeminiConfigError, run_request as run_gemini_request
+except ModuleNotFoundError as exc:
+    if exc.name not in ("gemini_provider", "gemini_provider.backend"):
+        raise
+    GeminiConfigError = ConfigError
+    run_gemini_request = None
+try:
+    from gemma_provider.backend import GemmaConfigError, run_request as run_gemma_request
+except ModuleNotFoundError as exc:
+    if exc.name not in ("gemma_provider", "gemma_provider.backend"):
+        raise
+    GemmaConfigError = ConfigError
+    run_gemma_request = None
+try:
+    from zai_provider.backend import ZaiConfigError, run_request as run_zai_request
+except ModuleNotFoundError as exc:
+    if exc.name not in ("zai_provider", "zai_provider.backend"):
+        raise
+    ZaiConfigError = ConfigError
+    run_zai_request = None
+try:
+    from openrouter_provider.backend import OpenRouterConfigError, run_request as run_openrouter_request
+except ModuleNotFoundError as exc:
+    if exc.name not in ("openrouter_provider", "openrouter_provider.backend"):
+        raise
+    OpenRouterConfigError = ConfigError
+    run_openrouter_request = None
 from MantiClone.agent.safe_markdown import render_answer
 from MantiClone.agent.timing import totals
 from MantiClone.retrieval.scope import PRIMARY
@@ -73,8 +101,8 @@ with st.sidebar:
         ss.clear()
         st.rerun()
     st.divider()
-    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"] + (["cloudflare"] if run_cloudflare_request else []) + (["nvidia"] if run_nvidia_request else []), index=0,
-                           help="Groq, Cloudflare et NVIDIA utilisent leurs propres identifiants dans .env.")
+    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"] + (["cloudflare"] if run_cloudflare_request else []) + (["nvidia"] if run_nvidia_request else []) + (["gemini"] if run_gemini_request else []) + (["gemma"] if run_gemma_request else []) + (["zai"] if run_zai_request else []) + (["openrouter"] if run_openrouter_request else []), index=0,
+                           help="Groq, Cloudflare, NVIDIA, Google, Z.ai et OpenRouter utilisent leurs propres identifiants dans .env.")
 
 st.title("🛠️ MaintiDoc")
 job = ss.get("job")
@@ -85,7 +113,7 @@ if job is not None and not job.done:
 if job is not None:
     ss.job, ss.result = None, job.result
     ss.error = type(job.error).__name__ if job.error else None
-    ss.error_detail = str(job.error) if isinstance(job.error, (ConfigError, CloudflareConfigError, NvidiaConfigError)) else None
+    ss.error_detail = str(job.error) if isinstance(job.error, (ConfigError, CloudflareConfigError, NvidiaConfigError, GeminiConfigError, GemmaConfigError, ZaiConfigError, OpenRouterConfigError)) else None
     if job.error:
         audit.log_event("run_failed", user, error=ss.error)
 
@@ -115,6 +143,20 @@ with chat_tab:
             st.caption("NVIDIA : questions et extraits autorises envoyes au service NIM de prototypage. N'envoyez pas de donnees confidentielles ou personnelles.")
             if os.environ.get("MAINTIDOC_NVIDIA_VISION") == "1":
                 st.caption("Vision NVIDIA activee : les photos soumises peuvent etre envoyees a NVIDIA.")
+        if backend == "gemini":
+            st.caption("Gemini : questions et sources autorisees envoyees a Google. Utilisez seulement des manuels publics et des donnees synthetiques; le niveau gratuit peut utiliser le contenu pour ameliorer ses produits.")
+            if os.environ.get("MAINTIDOC_GEMINI_VISION") == "1":
+                st.caption("Vision Gemini activee : les photos soumises peuvent etre envoyees a Google.")
+        if backend == "gemma":
+            st.caption("Gemma / Flash Lite : questions et sources autorisees envoyees a Google. Manuels publics et donnees synthetiques uniquement; vision locale seulement.")
+        if backend == "zai":
+            st.caption("Z.ai : questions et extraits autorises envoyes a Z.ai. Manuels publics et donnees synthetiques uniquement.")
+            if os.environ.get("MAINTIDOC_ZAI_VISION") == "1":
+                st.caption("Vision Z.ai activee : les photos soumises peuvent etre envoyees a Z.ai.")
+        if backend == "openrouter":
+            st.caption("OpenRouter : questions et extraits autorises transmis au fournisseur du modele selectionne. Manuels publics et donnees synthetiques uniquement.")
+            if os.environ.get("MAINTIDOC_OPENROUTER_VISION") == "1":
+                st.caption("Vision OpenRouter activee : les photos soumises peuvent etre envoyees au fournisseur selectionne.")
         upload = st.file_uploader("Photo du panneau (facultatif)", type=["png", "jpg", "jpeg"])
         demo = st.selectbox("ou photo de démonstration (SAN)", list(DEMO_PHOTOS))
         go = st.form_submit_button("Lancer", disabled=not catalog_ok)
@@ -123,7 +165,7 @@ with chat_tab:
         clear_ticket_state()
         for key in ("result", "error", "error_detail"):
             ss.pop(key, None)
-        runner = {"cloudflare": run_cloudflare_request, "nvidia": run_nvidia_request}.get(backend, run_request)
+        runner = {"cloudflare": run_cloudflare_request, "nvidia": run_nvidia_request, "gemini": run_gemini_request, "gemma": run_gemma_request, "zai": run_zai_request, "openrouter": run_openrouter_request}.get(backend, run_request)
         ss.job = Job(lambda: runner(question.strip(), user, audit, image=image,
                                          equipment_id=None, backend=backend, manual_id=manual_id))
         st.rerun()
