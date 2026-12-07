@@ -22,6 +22,13 @@ except ModuleNotFoundError as exc:
     # Older Docker images may contain only app.py and src/. Do not break existing backends.
     CloudflareConfigError = ConfigError
     run_cloudflare_request = None
+try:
+    from nvidia_provider.backend import NvidiaConfigError, run_request as run_nvidia_request
+except ModuleNotFoundError as exc:
+    if exc.name not in ("nvidia_provider", "nvidia_provider.backend"):
+        raise
+    NvidiaConfigError = ConfigError
+    run_nvidia_request = None
 from MantiClone.agent.safe_markdown import render_answer
 from MantiClone.agent.timing import totals
 from MantiClone.retrieval.scope import PRIMARY
@@ -66,8 +73,8 @@ with st.sidebar:
         ss.clear()
         st.rerun()
     st.divider()
-    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"] + (["cloudflare"] if run_cloudflare_request else []), index=0,
-                           help="Groq et Cloudflare utilisent leurs propres identifiants dans .env.")
+    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"] + (["cloudflare"] if run_cloudflare_request else []) + (["nvidia"] if run_nvidia_request else []), index=0,
+                           help="Groq, Cloudflare et NVIDIA utilisent leurs propres identifiants dans .env.")
 
 st.title("🛠️ MaintiDoc")
 job = ss.get("job")
@@ -78,7 +85,7 @@ if job is not None and not job.done:
 if job is not None:
     ss.job, ss.result = None, job.result
     ss.error = type(job.error).__name__ if job.error else None
-    ss.error_detail = str(job.error) if isinstance(job.error, (ConfigError, CloudflareConfigError)) else None
+    ss.error_detail = str(job.error) if isinstance(job.error, (ConfigError, CloudflareConfigError, NvidiaConfigError)) else None
     if job.error:
         audit.log_event("run_failed", user, error=ss.error)
 
@@ -104,6 +111,10 @@ with chat_tab:
             st.caption("Cloudflare : questions et sources autorisees envoyees a Workers AI. N'envoyez pas de donnees confidentielles.")
             if os.environ.get("MAINTIDOC_CLOUDFLARE_VISION") == "1":
                 st.caption("Vision Cloudflare activee : les photos soumises peuvent etre envoyees a Cloudflare.")
+        if backend == "nvidia":
+            st.caption("NVIDIA : questions et extraits autorises envoyes au service NIM de prototypage. N'envoyez pas de donnees confidentielles ou personnelles.")
+            if os.environ.get("MAINTIDOC_NVIDIA_VISION") == "1":
+                st.caption("Vision NVIDIA activee : les photos soumises peuvent etre envoyees a NVIDIA.")
         upload = st.file_uploader("Photo du panneau (facultatif)", type=["png", "jpg", "jpeg"])
         demo = st.selectbox("ou photo de démonstration (SAN)", list(DEMO_PHOTOS))
         go = st.form_submit_button("Lancer", disabled=not catalog_ok)
@@ -112,7 +123,7 @@ with chat_tab:
         clear_ticket_state()
         for key in ("result", "error", "error_detail"):
             ss.pop(key, None)
-        runner = run_cloudflare_request if backend == "cloudflare" else run_request
+        runner = {"cloudflare": run_cloudflare_request, "nvidia": run_nvidia_request}.get(backend, run_request)
         ss.job = Job(lambda: runner(question.strip(), user, audit, image=image,
                                          equipment_id=None, backend=backend, manual_id=manual_id))
         st.rerun()

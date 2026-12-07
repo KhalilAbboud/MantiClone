@@ -72,6 +72,10 @@ def _parse(content: str, kind="synthesis") -> str:
         return "INVALID " + (type(e).__name__ if kind in ("vision", "cloud vision") else " ".join(str(e).split())[:140])
 
 
+def provider_label(budget):
+    return {"nvidia": "NVIDIA", "cloudflare": "Cloudflare"}.get(budget.get("backend"), "Groq")
+
+
 def render(trace: dict) -> str:
     out, calls = trace["out"], trace["calls"]
     final = out["final"]
@@ -87,11 +91,11 @@ def render(trace: dict) -> str:
              f"PATH: {' > '.join(out['trace'])} | final status: {final.status} | model calls: {len(calls)} | retries: {out.get('retries', 0)}",
              f"UNCERTAINTIES: {final.uncertainties or '-'}", f"EVIDENCE ({len(evidence)} items, {len(shown)} {'selected for rejected request' if rejected else 'shown to the model'}):"]
     if budget:
-        lines.append(f"CONTEXT ({'Cloudflare' if budget.get('backend') == 'cloudflare' else 'Groq'}, estimated): {budget['estimated_prompt_tokens']}/{budget['prompt_limit']} prompt tokens; "
+        lines.append(f"CONTEXT ({provider_label(budget)}, estimated): {budget['estimated_prompt_tokens']}/{budget['prompt_limit']} prompt tokens; "
                      f"completion reserve {budget['completion_reserve']}; request limit {budget['request_limit']}; "
                      f"headroom {budget['headroom']}")
     for i, e in enumerate(evidence, 1):
-        cut_label = ("CUT: over the estimated Cloudflare prompt budget" if budget.get("backend") == "cloudflare" else "CUT: over the estimated Groq prompt budget") if budget else f"CUT: over the {syn.MAX_SOURCE_CHARS}-character budget"
+        cut_label = f"CUT: over the estimated {provider_label(budget)} prompt budget" if budget else f"CUT: over the {syn.MAX_SOURCE_CHARS}-character budget"
         if not synthesis_reached:
             cut_label = "NOT SENT: synthesis was not reached"
         elif packet is not None and not calls:
@@ -153,7 +157,7 @@ def render(trace: dict) -> str:
         usage = getattr(synthesis_calls[-1]["res"], "usage", None) or {}
         actual = usage.get("prompt_tokens")
         if isinstance(actual, int) and actual > budget["prompt_limit"]:
-            label = "Cloudflare" if budget.get("backend") == "cloudflare" else "Groq"
+            label = provider_label(budget)
             notes.append(f"actual {label} prompt ({actual} tokens) exceeded the estimated limit; lower {label.upper()}_PROMPT_TOKENS")
     if any((getattr(c['res'], 'finish_reason', None) or getattr(c['res'], 'done_reason', None)) == "length" for c in calls):
         notes.append("an output was cut off (finish_reason=length): the generation budget is too small")
@@ -193,10 +197,10 @@ def main(argv=None):
 
     ap = argparse.ArgumentParser()
     ap.add_argument("question")
-    ap.add_argument("--backend", default="ollama", choices=["ollama", "groq", "cloudflare"])
+    ap.add_argument("--backend", default="ollama", choices=["ollama", "groq", "cloudflare", "nvidia"])
     ap.add_argument("--equipment")
     ap.add_argument("--image", type=Path, help="Local photo or diagram")
-    ap.add_argument("--allow-cloud-images", action="store_true", help="Explicitly authorize Cloudflare vision for this trace")
+    ap.add_argument("--allow-cloud-images", action="store_true", help="Explicitly authorize selected provider vision for this trace")
     ap.add_argument("--manual", help="Explicit indexed document ID")
     ap.add_argument("--no-mcp", action="store_true")
     ap.add_argument("--judge", action="store_true", help="Enable semantic verification and bounded repair")
@@ -227,6 +231,32 @@ def main(argv=None):
             raise SystemExit(2) from None
         except Exception as exc:
             print("CLOUDFLARE ERROR: " + type(exc).__name__)
+            raise SystemExit(1) from None
+        return
+    if a.backend == "nvidia":
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from nvidia_provider import backend as nv
+        from nvidia_provider.quota import NvidiaQuota
+        try:
+            with NvidiaQuota() as quota, connect() as conn:
+                settings = nv.NvidiaSettings.from_env()
+                client, _ = nv.make_client(settings)
+                tap = Tap(quota.wrap(client))
+                graph, prompt, _ = nv.build_agent(conn, judge=a.judge, mcp=not a.no_mcp,
+                    cloud_vision=a.allow_cloud_images, settings=settings, client=tap,
+                    adaptive_retrieval=False if a.single_retrieval else None)
+                trace = run_trace(graph, tap, a.question, a.equipment,
+                                  image=a.image.read_bytes() if a.image else None, manual_id=a.manual)
+                trace.update(prompt=prompt["version"], judge_enabled=a.judge)
+                print(render(trace))
+                if quota.stop_reason:
+                    print("NVIDIA STOP: " + quota.stop_reason)
+        except nv.NvidiaConfigError as exc:
+            print("NVIDIA CONFIG: " + str(exc))
+            raise SystemExit(2) from None
+        except Exception as exc:
+            print("NVIDIA ERROR: " + type(exc).__name__)
             raise SystemExit(1) from None
         return
     taps = []
