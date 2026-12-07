@@ -5,6 +5,12 @@ from urllib.parse import urlparse
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def baseline_retrieval_profile(monkeypatch):
+    """Historical tests must not inherit a production retrieval experiment."""
+    monkeypatch.setenv("MAINTIDOC_RETRIEVAL_PROFILE", "baseline")
+
+
 @pytest.fixture(scope="session")
 def ticket_db_url():
     """URL of the dedicated test database, with the migrations (and the seeded INC-104..130) applied. Skips without one."""

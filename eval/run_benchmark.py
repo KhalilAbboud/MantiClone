@@ -116,6 +116,7 @@ def code_fingerprint():
 
 
 def settings(args, case_ids, dataset_hash, idx, m):
+    from MantiClone.retrieval.profile import retrieval_manifest
     # Whitelist only non-secret settings; never dump environment variables or URLs.
     from MantiClone.agent.groq_compat import GroqBudget
     budget = GroqBudget.from_env()
@@ -134,7 +135,7 @@ def settings(args, case_ids, dataset_hash, idx, m):
     return {"version": VERSION, "suite": args.suite, "case_ids": case_ids, "dataset_sha256": dataset_hash,
             "source_pdfs": m, "index": idx, "code_sha256": code_fingerprint(), "backend": "groq",
             "profile": args.profile, "judge": not args.no_judge, "adaptive_retrieval": not args.single_retrieval,
-            "retrieval_only": args.retrieval_only, "synthesis_model": model, "judge_model": judge_model,
+            "retrieval_only": args.retrieval_only, "retrieval_configuration": retrieval_manifest(), "synthesis_model": model, "judge_model": judge_model,
             "vision_model": "qwen/qwen3.8-27b" if args.profile == "full" else None,
             "answer_prompt": answer_prompt, "judge_prompt": judge_prompt,
             "reasoning_effort": effort if effort in ("low", "medium", "high") else "low",
@@ -314,7 +315,21 @@ def graph_case(case, graph, meter, resolved, figures, args, quota=None):
         visual = out.get("visual_match") or {}
         expect = case.get("expected_visual")
         correct = None if expect is None or args.profile == "text" else all(visual.get(k) == v for k, v in expect.items())
+        # For text cases, measure the initial synthesis packet with the exact
+        # production budget but no inference. Keep historical rank metrics and
+        # pass criteria unchanged. The packet is simulated, never reported as
+        # a provider call or as actually cited evidence.
+        coverage = {}
+        if case["category"] == "text":
+            from MantiClone.agent.groq_compat import GroqBudget
+            from MantiClone.agent.runtime import load_prompt
+            from MantiClone.evaluation.coverage import fact_coverage, simulate_packet
+            packed, packing_error = simulate_packet(case["question"], evidence, load_prompt("answer_v4"), GroqBudget.from_env())
+            coverage = {"gold_groups": resolved, "packed_keys": packed, "packing_error": packing_error,
+                        "candidate_fact_coverage": fact_coverage(keys, resolved),
+                        "packed_fact_coverage": fact_coverage(packed, resolved)}
         return {"kind": "retrieval", "difficulty": case.get("difficulty"), "status": "retrieval_only",
+                **coverage,
                 "retrieval": rank_metrics(keys, gold), "candidate_keys": keys, "visual_match": visual or None,
                 "visual_correct": correct, "auto_pass": bool(set(keys) & gold) and (correct is not False) and not out.get("retrieval_error"),
                 "seconds": round(elapsed, 4), "problems": [out["retrieval_error"]] if out.get("retrieval_error") else [],

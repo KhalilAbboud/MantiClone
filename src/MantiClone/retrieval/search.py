@@ -14,16 +14,25 @@ que qui quoi quel quelle quels quelles est sont il elle on ce cet cette ces se n
 peuvent faut doit depuis vers entre comment ou ou y a t s c n j m""".split())
 
 
+# Keep technical abbreviations, units, and negations intact. Used only by
+# the opt-in coverage profiles; historical evaluation stays reproducible.
+ENGLISH_STOPWORDS = set("""a an the and or of in on at to for from by with as is are was were be been being
+what which who whom whose how why when where do does did can could should would will shall
+it its they them their this that these those there here you your we our i me my
+please give list describe explain compare summarize detail outline indicate show provide include""".split())
+
+
 def normalize(text: str) -> str:
     """Lowercase and strip accents: the manual is written without accents."""
     nfd = unicodedata.normalize("NFD", text.lower())
     return "".join(c for c in nfd if unicodedata.category(c) != "Mn")
 
 
-def build_tsquery(question: str) -> str | None:
+def build_tsquery(question: str, *, english_stopwords: bool = False) -> str | None:
     """OR of the meaningful tokens; codes like AL-01 stay whole. None if nothing useful is left."""
     tokens = re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", normalize(question))
-    tokens = [t for t in dict.fromkeys(tokens) if t not in STOPWORDS and len(t) > 1]
+    stopwords = STOPWORDS | ENGLISH_STOPWORDS if english_stopwords else STOPWORDS
+    tokens = [t for t in dict.fromkeys(tokens) if t not in stopwords and len(t) > 1]
     return " | ".join(tokens) if tokens else None
 
 
@@ -52,8 +61,8 @@ def image_keys(conn: psycopg.Connection, text_vec, k: int = 10, groups=DEFAULT_G
     return [(r[0], r[1]) for r in rows]
 
 
-def fulltext_keys(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS, *, document_ids=None) -> list[tuple[str, str]]:
-    q = build_tsquery(question)
+def fulltext_keys(conn: psycopg.Connection, question: str, k: int = 10, groups=DEFAULT_GROUPS, *, document_ids=None, english_stopwords: bool = False) -> list[tuple[str, str]]:
+    q = build_tsquery(question, english_stopwords=english_stopwords)
     if q is None:
         return []
     scope, args = _document_filter(document_ids)

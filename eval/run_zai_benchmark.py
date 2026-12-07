@@ -28,6 +28,7 @@ from MantiClone.evaluation.quota import record_stop
 
 
 def settings(args, case_ids, dataset_hash, idx, m):
+    from MantiClone.retrieval.profile import retrieval_manifest
     c = za.ZaiSettings.from_env(judge_model=args.judge_model)
     b = c.budget
     extension = sorted([*ROOT.glob("zai_provider/*.py"), Path(__file__)])
@@ -35,7 +36,7 @@ def settings(args, case_ids, dataset_hash, idx, m):
     return {"version": VERSION, "suite": args.suite, "case_ids": case_ids, "dataset_sha256": dataset_hash,
             "source_pdfs": m, "index": idx, "code_sha256": code, "backend": "zai",
             "profile": args.profile, "judge": not args.no_judge, "adaptive_retrieval": not args.single_retrieval,
-            "retrieval_only": args.retrieval_only, "synthesis_model": c.model, "judge_model": c.judge_model,
+            "retrieval_only": args.retrieval_only, "retrieval_configuration": retrieval_manifest(), "synthesis_model": c.model, "judge_model": c.judge_model,
             "vision_model": za.VISION if args.profile == "full" else None,
             "answer_prompt": "v4", "judge_prompt": "v3",
             "reasoning_effort": {za.SYNTH: c.synthesis_thinking, za.JUDGE: "disabled", za.VISION: "disabled"},

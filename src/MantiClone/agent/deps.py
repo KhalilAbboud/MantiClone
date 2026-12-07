@@ -14,6 +14,8 @@ from langsmith import tracing_context
 
 from MantiClone.retrieval.evidence import Evidence, select_evidence
 from MantiClone.retrieval.search import dense_keys, fulltext_keys, image_keys, rrf
+from MantiClone.retrieval.rerank import default_reranker, rerank_scoped, scoped_passages
+from MantiClone.retrieval.profile import retrieval_profile
 
 
 @dataclass(frozen=True)
@@ -36,8 +38,14 @@ class RankedQuery:
     keys: list[tuple[str, str]]
 
 
-def _make_retrieval_chain(conn, embed, clip_text=None) -> RunnableSequence:
+def _make_retrieval_chain(conn, embed, clip_text=None, *, profile="baseline", score_fn=None) -> RunnableSequence:
     """Construct actual LCEL stages; only the original authorization reaches SQL."""
+    if profile not in {"baseline", "wide", "rerank"}:
+        raise ValueError("unknown retrieval profile")
+    if profile == "rerank" and score_fn is None:
+        raise ValueError("rerank profile requires a local scorer")
+    depth = 10 if profile == "baseline" else 20
+
     def encode(request: RetrievalRequest) -> EncodedQuery:
         if request.document_ids == () or not request.groups:
             return EncodedQuery(request, None)
@@ -52,11 +60,17 @@ def _make_retrieval_chain(conn, embed, clip_text=None) -> RunnableSequence:
 
         def rank(scope=None):
             kw = {} if scope is None else {"document_ids": scope}
-            lists = [dense_keys(conn, encoded.vector, 10, request.groups, **kw),
-                     fulltext_keys(conn, request.question, 10, request.groups, **kw)]
+            fts_kw = {} if profile == "baseline" else {"english_stopwords": True}
+            lists = [dense_keys(conn, encoded.vector, depth, request.groups, **kw),
+                     fulltext_keys(conn, request.question, depth, request.groups, **kw, **fts_kw)]
             if encoded.image_vector is not None:
-                lists.append(image_keys(conn, encoded.image_vector, 10, request.groups, **kw))
-            return rrf(lists)[:10]
+                lists.append(image_keys(conn, encoded.image_vector, depth, request.groups, **kw))
+            pool = rrf(lists)
+            if profile == "rerank":
+                pool = pool[:32]
+                passages = scoped_passages(conn, pool, request.groups, document_ids=scope)
+                return rerank_scoped(request.question, pool, passages, score_fn, top_n=10)
+            return pool[:10]
 
         if request.document_ids is None:
             return RankedQuery(request, rank())
@@ -70,7 +84,8 @@ def _make_retrieval_chain(conn, embed, clip_text=None) -> RunnableSequence:
         if not ranked.keys or not request.groups or request.document_ids == ():
             return []
         kw = {} if request.document_ids is None else {"document_ids": request.document_ids}
-        return select_evidence(conn, ranked.keys, groups=request.groups, **kw)
+        expansion = {} if profile == "baseline" else {"k": 8, "max_items": 12}
+        return select_evidence(conn, ranked.keys, groups=request.groups, **kw, **expansion)
 
     return (RunnableLambda(encode, name="encode_query")
             | RunnableLambda(rank_scoped, name="scoped_hybrid_rrf")
@@ -79,7 +94,19 @@ def _make_retrieval_chain(conn, embed, clip_text=None) -> RunnableSequence:
 
 def make_retrieve_fn(conn, embed, clip_text=None):
     """Keep the graph's existing callable API, using the LCEL chain per query."""
-    chain = _make_retrieval_chain(conn, embed, clip_text)
+    profile = retrieval_profile()
+    # Lazily load the cross-encoder on the first authorized search only.
+    # A download/score failure is an error, not an unrecorded downgrade.
+    scorer = None
+
+    def score(question, passages):
+        nonlocal scorer
+        if scorer is None:
+            scorer = default_reranker()
+        return scorer(question, passages)
+
+    chain = _make_retrieval_chain(conn, embed, clip_text, profile=profile,
+                                  score_fn=score if profile == "rerank" else None)
 
     def retrieve(question: str, groups: list[str], *, document_ids=None):
         scope = None if document_ids is None else tuple(dict.fromkeys(document_ids))

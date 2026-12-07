@@ -7,7 +7,7 @@ from ..ingest.extract import Element
 from ..ingest.load import passage_text
 from .search import DEFAULT_GROUPS
 
-RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"  # small, multilingual (incl. French), Apache-2.0
+from .profile import RERANK_MODEL  # small, multilingual (incl. French)
 
 
 def default_reranker(path: str | None = None):
@@ -33,3 +33,49 @@ def rerank(question: str, candidates: list[str], texts: dict[str, str], score_fn
     scores = score_fn(question, [texts[c] for c in kept])
     order = sorted(range(len(kept)), key=lambda i: scores[i], reverse=True)
     return [kept[i] for i in order][:top_n]
+
+
+def scoped_passages(conn, candidates, groups, *, document_ids=None):
+    """Only authorized, document-qualified candidates can reach a reranker.
+
+    SQL restricts both ACL and requested documents. The pair check also rejects
+    cross-product matches (an identical element ID in a different manual).
+    No global passage lookup or fallback to an unscoped search.
+    """
+    if not groups or document_ids == () or document_ids == [] or not candidates:
+        return {}
+    keys = set(candidates)
+    allowed = {doc for doc, _ in keys}
+    if document_ids is not None:
+        allowed.intersection_update(document_ids)
+    keys = {(doc, eid) for doc, eid in keys if doc in allowed}
+    if not keys:
+        return {}
+    rows = conn.execute(
+        "SELECT document_id, element_id, page, modality, text, meta FROM elements "
+        "WHERE document_id = ANY(%s) AND element_id = ANY(%s) AND acl_groups && %s ORDER BY id",
+        (sorted(allowed), sorted({eid for _, eid in keys}), groups)).fetchall()
+    out = {}
+    for doc, eid, page, modality, text, meta in rows:
+        if (doc, eid) not in keys:
+            continue
+        body = passage_text(Element(eid, page, modality, text, meta=meta))
+        header = meta.get("header")
+        if header:
+            body = " | ".join(header) + "\n" + body
+        out[(doc, eid)] = body
+    return out
+
+
+def rerank_scoped(question, candidates, passages, score_fn, *, top_n=10):
+    """Cross-encoder ranking over the authorized pool, with stable RRF tie breaks."""
+    import math
+
+    kept = [k for k in dict.fromkeys(candidates) if k in passages]
+    if not kept:
+        return []
+    scores = [float(s) for s in score_fn(question, [passages[k] for k in kept])]
+    if len(scores) != len(kept) or any(not math.isfinite(s) for s in scores):
+        raise ValueError("invalid reranker score vector")
+    order = sorted(range(len(kept)), key=lambda i: scores[i], reverse=True)
+    return [kept[i] for i in order[:top_n]]
