@@ -265,7 +265,7 @@ def test_the_backend_selector_defaults_to_ollama_and_its_choice_reaches_the_run(
     env.monkeypatch.setattr(app_support, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
     box = lambda at: next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle"))
     at = login()
-    assert list(box(at).options) == ["ollama", "groq"] and box(at).value == "ollama"
+    assert list(box(at).options) == ["ollama", "groq", "cloudflare"] and box(at).value == "ollama"
     ask(at)
     assert seen["backend"] == "ollama"
     box(at).select("groq").run()  # the widgets are rebuilt after every run: look the selector up again
@@ -368,3 +368,15 @@ def test_new_chat_clears_ticket_only_asset_and_review(env):
     at = ask(at, "New question")
     assert "ticket_asset_id" not in at.session_state and "ticket_review" not in at.session_state
     assert not has_btn(at, "Approuver et créer") and not env.created
+
+
+def test_cloudflare_selector_uses_only_explicit_cloudflare_runner(env):
+    from providers import cloudflare_backend as cf
+    seen = {}
+    env.monkeypatch.setattr(app_support, "run_request", lambda *a, **k: pytest.fail("unexpected old provider"))
+    env.monkeypatch.setattr(cf, "run_request", lambda q, user, audit, **k: seen.update(k) or make_result())
+    at = login()
+    next(sb for sb in at.selectbox if sb.label.endswith("Backend modèle")).select("cloudflare").run()
+    at = ask(at)
+    assert seen["backend"] == "cloudflare" and not at.exception
+    assert any("Cloudflare" in c.value for c in at.caption)

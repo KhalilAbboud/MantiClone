@@ -14,6 +14,14 @@ from MantiClone.agent.app_support import (DEMO_PHOTOS, Job, approve_review, bind
 from MantiClone.agent.audit import AuditLog
 from MantiClone.agent.login import LoginError, UserStore
 from MantiClone.agent.runtime import ConfigError
+try:
+    from providers.cloudflare_backend import CloudflareConfigError, run_request as run_cloudflare_request
+except ModuleNotFoundError as exc:
+    if exc.name not in ("providers", "providers.cloudflare_backend"):
+        raise
+    # Older Docker images may contain only app.py and src/. Do not break existing backends.
+    CloudflareConfigError = ConfigError
+    run_cloudflare_request = None
 from MantiClone.agent.safe_markdown import render_answer
 from MantiClone.agent.timing import totals
 from MantiClone.retrieval.scope import PRIMARY
@@ -58,8 +66,8 @@ with st.sidebar:
         ss.clear()
         st.rerun()
     st.divider()
-    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"], index=0,
-                           help="groq utilise GROQ_API_KEY depuis .env")
+    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"] + (["cloudflare"] if run_cloudflare_request else []), index=0,
+                           help="Groq et Cloudflare utilisent leurs propres identifiants dans .env.")
 
 st.title("🛠️ MaintiDoc")
 job = ss.get("job")
@@ -70,7 +78,7 @@ if job is not None and not job.done:
 if job is not None:
     ss.job, ss.result = None, job.result
     ss.error = type(job.error).__name__ if job.error else None
-    ss.error_detail = str(job.error) if isinstance(job.error, ConfigError) else None
+    ss.error_detail = str(job.error) if isinstance(job.error, (ConfigError, CloudflareConfigError)) else None
     if job.error:
         audit.log_event("run_failed", user, error=ss.error)
 
@@ -92,6 +100,10 @@ with chat_tab:
         question = st.text_area("Question ou symptôme", height=100)
         if backend == "groq" and os.environ.get("MAINTIDOC_GROQ_VISION") == "1":
             st.caption("Vision Groq activée : les photos soumises sont envoyées à Groq pour analyse. Ne joignez pas de données confidentielles.")
+        if backend == "cloudflare":
+            st.caption("Cloudflare : questions et sources autorisees envoyees a Workers AI. N'envoyez pas de donnees confidentielles.")
+            if os.environ.get("MAINTIDOC_CLOUDFLARE_VISION") == "1":
+                st.caption("Vision Cloudflare activee : les photos soumises peuvent etre envoyees a Cloudflare.")
         upload = st.file_uploader("Photo du panneau (facultatif)", type=["png", "jpg", "jpeg"])
         demo = st.selectbox("ou photo de démonstration (SAN)", list(DEMO_PHOTOS))
         go = st.form_submit_button("Lancer", disabled=not catalog_ok)
@@ -100,7 +112,8 @@ with chat_tab:
         clear_ticket_state()
         for key in ("result", "error", "error_detail"):
             ss.pop(key, None)
-        ss.job = Job(lambda: run_request(question.strip(), user, audit, image=image,
+        runner = run_cloudflare_request if backend == "cloudflare" else run_request
+        ss.job = Job(lambda: runner(question.strip(), user, audit, image=image,
                                          equipment_id=None, backend=backend, manual_id=manual_id))
         st.rerun()
 
