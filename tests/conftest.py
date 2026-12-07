@@ -9,6 +9,7 @@ import pytest
 def baseline_retrieval_profile(monkeypatch):
     """Historical tests must not inherit a production retrieval experiment."""
     monkeypatch.setenv("MAINTIDOC_RETRIEVAL_PROFILE", "baseline")
+    monkeypatch.setenv("MAINTIDOC_COMPLEX_ANSWER", "0")
 
 
 @pytest.fixture(scope="session")

@@ -1,5 +1,6 @@
 """Analyze saved text runs without database access or API requests."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 from statistics import mean
@@ -19,8 +20,11 @@ def report(directory, *, failures_only=False):
             continue
         report_rows.append({"id": row["id"], "difficulty": row.get("difficulty"),
                             "auto_pass": row.get("auto_pass"), "status": row.get("status"),
+                            "retrieval_profile_used": row.get("retrieval_profile_used"),
                             "problems": row.get("problems", []), "coverage": diagnose(row)})
-    result = {"directory": str(directory), "cases": len(report_rows), "by_difficulty": {}}
+    result = {"directory": str(directory), "cases": len(report_rows), "by_difficulty": {},
+              "effective_retrieval_profiles": dict(Counter(r["retrieval_profile_used"] or "not_recorded"
+                                                          for r in report_rows))}
     for difficulty in sorted({r["difficulty"] or "unknown" for r in report_rows} | {"all"}):
         subset = [r for r in report_rows if difficulty == "all" or (r["difficulty"] or "unknown") == difficulty]
         coverage = [r["coverage"] for r in subset if r["coverage"] is not None]

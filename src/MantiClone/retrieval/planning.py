@@ -228,3 +228,71 @@ def balanced_seed(candidates, fits):
         if fits(packet):
             return packet
     return []
+
+
+def coverage_pack(candidates, fits):
+    """Whole-source packing with bounded facet-aware selection.
+
+    One source may support several search facets. Reserve a feasible seed
+    maximizing distinct represented facets, then prefer underrepresented facets
+    over redundant hits. This is topical diversity, not a truth check.
+    """
+    facets = sorted({i for e, _ in candidates for i in e.retrieval_facets})[:MAX_FACETS]
+    if not facets:
+        groups = []
+    else:
+        groups = [[n for n, (e, _) in enumerate(candidates) if i in e.retrieval_facets][:MAX_SEED_CHOICES]
+                  for i in facets]
+    choices = set()
+    for combo in product(*(g + [None] for g in groups)):
+        indices = tuple(sorted({n for n in combo if n is not None}))
+        if not indices:
+            continue
+        ranks = [min((g.index(n) for n in indices if n in g), default=MAX_SEED_CHOICES)
+                 for g in groups]
+        coverage = sum(r < MAX_SEED_CHOICES for r in ranks)
+        choices.add((-coverage, sum(ranks), len(indices), indices))
+    chosen = set()
+    for _, _, _, indices in sorted(choices):
+        if fits([candidates[i] for i in indices]):
+            chosen.update(indices)
+            break
+    # Try remaining candidates in least-represented-facet order, with stable
+    # retrieval rank tie breaks. Never shorten or combine the source text.
+    remaining = set(range(len(candidates))) - chosen
+    while remaining:
+        counts = {f: sum(f in candidates[i][0].retrieval_facets for i in chosen) for f in facets}
+        def priority(i):
+            if candidates[i][0].why.startswith("repair retrieved"):
+                return (-1, i)
+            hits = [counts[f] for f in candidates[i][0].retrieval_facets if f in counts]
+            return (min(hits, default=len(candidates) + 1), i)
+        i = min(remaining, key=priority)
+        remaining.remove(i)
+        trial = sorted(chosen | {i})
+        if fits([candidates[j] for j in trial]):
+            chosen.add(i)
+    return [c for i, c in enumerate(candidates) if i in chosen]
+
+
+def merge_repair_results(groups, previous, original, limit=MAX_CANDIDATES):
+    """Prioritize new topics, preserving original facet provenance and sources."""
+    original_by_key = {evidence_key(e): e for e in original}
+    ordered = {}
+    def add(items, *, repair=False):
+        for e in items:
+            if len(ordered) < limit:
+                k = evidence_key(e)
+                # New repair hints are not original query facets. Reused
+                # sources keep their original memberships, never invented ones.
+                source = original_by_key.get(k, replace(e, retrieval_facets=()))
+                if repair and e.why.startswith("retrieved"):
+                    source = replace(source, why="repair " + e.why)
+                ordered.setdefault(k, source)
+    for row in zip_longest(*(g[:2] for g in groups)):
+        add((e for e in row if e is not None), repair=True)
+    add(previous)
+    for row in zip_longest(*(g[2:] for g in groups)):
+        add((e for e in row if e is not None), repair=True)
+    add(original)
+    return list(ordered.values())

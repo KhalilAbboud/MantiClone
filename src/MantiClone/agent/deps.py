@@ -15,7 +15,7 @@ from langsmith import tracing_context
 from MantiClone.retrieval.evidence import Evidence, select_evidence
 from MantiClone.retrieval.search import dense_keys, fulltext_keys, image_keys, rrf
 from MantiClone.retrieval.rerank import default_reranker, rerank_scoped, scoped_passages
-from MantiClone.retrieval.profile import retrieval_profile
+from MantiClone.retrieval.profile import retrieval_profile, resolve_profile
 
 
 @dataclass(frozen=True)
@@ -105,17 +105,33 @@ def make_retrieve_fn(conn, embed, clip_text=None):
             scorer = default_reranker()
         return scorer(question, passages)
 
-    chain = _make_retrieval_chain(conn, embed, clip_text, profile=profile,
-                                  score_fn=score if profile == "rerank" else None)
+    def bound(selected):
+        chain = _make_retrieval_chain(conn, embed, clip_text, profile=selected,
+                                      score_fn=score if selected == "rerank" else None)
 
-    def retrieve(question: str, groups: list[str], *, document_ids=None):
-        scope = None if document_ids is None else tuple(dict.fromkeys(document_ids))
-        if scope == () or not groups:
-            return []
-        request = RetrievalRequest(question, list(groups), scope)
-        # Do not send question, vectors, ACLs or evidence to LangSmith, even if
-        # tracing is enabled elsewhere. Explicitly detach inherited callbacks.
-        with tracing_context(enabled=False, parent=False):
-            return chain.invoke(request, config={"callbacks": [], "run_name": "maintidoc_retrieval"})
+        def retrieve(question: str, groups: list[str], *, document_ids=None):
+            scope = None if document_ids is None else tuple(dict.fromkeys(document_ids))
+            if scope == () or not groups:
+                return []
+            request = RetrievalRequest(question, list(groups), scope)
+            # Do not send question, vectors, ACLs or evidence to LangSmith.
+            with tracing_context(enabled=False, parent=False):
+                return chain.invoke(request, config={"callbacks": [], "run_name": "maintidoc_retrieval"})
+        return retrieve
 
+    if profile != "adaptive":
+        return bound(profile)
+    chains = {name: bound(name) for name in ("wide", "rerank")}
+
+    def for_request(question, *, has_image=False, observations=None):
+        selected = resolve_profile(profile, question, has_image=has_image, observations=observations)
+        return selected, chains[selected]
+
+    def retrieve(question, groups, *, document_ids=None):
+        _, fn = for_request(question)
+        return fn(question, groups, document_ids=document_ids)
+
+    # The graph selects once using the original question, not each facet or
+    # model-generated repair hint. Both chains share one lazy local scorer.
+    retrieve.for_request = for_request
     return retrieve

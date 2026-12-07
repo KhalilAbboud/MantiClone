@@ -329,12 +329,14 @@ def graph_case(case, graph, meter, resolved, figures, args, quota=None):
                         "candidate_fact_coverage": fact_coverage(keys, resolved),
                         "packed_fact_coverage": fact_coverage(packed, resolved)}
         return {"kind": "retrieval", "difficulty": case.get("difficulty"), "status": "retrieval_only",
-                **coverage,
+                **coverage, "retrieval_profile_used": out.get("retrieval_profile_used"),
                 "retrieval": rank_metrics(keys, gold), "candidate_keys": keys, "visual_match": visual or None,
                 "visual_correct": correct, "auto_pass": bool(set(keys) & gold) and (correct is not False) and not out.get("retrieval_error"),
                 "seconds": round(elapsed, 4), "problems": [out["retrieval_error"]] if out.get("retrieval_error") else [],
                 "image_sha256": digest(image) if image else None, "calls": []}
     row = graph_record(case, out, groups, resolved, list(meter.calls), max(0, elapsed - (quota.wait_s if quota else 0)), args.profile)
+    row["retrieval_profile_used"] = out.get("retrieval_profile_used")
+    row["complex_answer_policy_used"] = out.get("complex_answer_policy_used", False)
     row["wall_seconds"] = round(elapsed, 4)
     row["image_sha256"] = digest(image) if image else None
     return row

@@ -17,7 +17,8 @@ from MantiClone.generation.judge import JudgeFailed, JudgeOut, apply_verdicts
 from MantiClone.generation.schema import AnswerOut
 from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Synthesis, shown_evidence
 from MantiClone.retrieval.evidence import Evidence
-from MantiClone.retrieval.planning import evidence_key, merge_results, plan_queries, prioritize_facet_hits
+from MantiClone.retrieval.planning import evidence_key, merge_results, merge_repair_results, plan_queries, prioritize_facet_hits
+from MantiClone.retrieval.profile import complex_answer_enabled, complex_question
 from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents, select_manual
 from MantiClone.retrieval.visual_match import VisualMatch
 
@@ -81,6 +82,22 @@ class Deps:
 
 
 def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
+    complex_enabled = complex_answer_enabled()
+
+    def use_compact(state):
+        return (complex_enabled and cfg.strict_output and isinstance(deps.synthesize, Synthesis)
+                and callable(getattr(deps.synthesize.client, "groq_budget", None))
+                and not state.get("image")
+                and not state.get("observations") and not state.get("tickets")
+                and complex_question(state["question"]))
+
+    def request_retriever(state):
+        selector = getattr(deps.retrieve, "for_request", None)
+        if not callable(selector):
+            return None, deps.retrieve
+        return selector(state["question"], has_image=bool(state.get("image")),
+                        observations=state.get("observations"))
+
     def english(state: AgentState) -> bool:
         return cfg.localize_replies and english_reply(state["question"])
 
@@ -271,6 +288,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                         visual_hits = []
             except Exception as exc:
                 visual_notes.append(f"visual matching failed ({type(exc).__name__})")
+        selected_profile, search = request_retriever(state)
+        profile_update = {"retrieval_profile_used": selected_profile} if selected_profile else {}
         queries = (plan_queries(query, document_ids=scope or ())
                    if cfg.adaptive_retrieval and not state.get("image") and not code else (query,))
         results, notes, report = [], visual_notes, []
@@ -278,15 +297,15 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             # Bound the additional local retrieval work by the existing deadline.
             if len(queries) > 1 and deps.clock() > state["deadline"]:
                 return {"trace": ["retrieve"], "evidence": [], "retrieval_error": "retrieval deadline exceeded",
-                        "retrieval_queries": report, "guard_notes": _notes(state, notes)}
+                        "retrieval_queries": report, "guard_notes": _notes(state, notes), **profile_update}
             try:
-                hits, rejected = filter_evidence(deps.retrieve(part, state["user"]["groups"], **kw))
+                hits, rejected = filter_evidence(search(part, state["user"]["groups"], **kw))
             except Exception as exc:
                 if len(queries) == 1:
                     raise  # retain historical single-search exception behavior
                 return {"trace": ["retrieve"], "evidence": [],
                         "retrieval_error": f"retrieval failed ({type(exc).__name__})",
-                        "retrieval_queries": report, "guard_notes": _notes(state, notes)}
+                        "retrieval_queries": report, "guard_notes": _notes(state, notes), **profile_update}
             notes.extend(rejected)
             if scope is not None:
                 # Defence in depth on EVERY search; a subquery cannot re-route.
@@ -300,7 +319,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                            ("original" if len(report) == len(queries) - 1 else "facet")})
         if len(queries) > 1 and deps.clock() > state["deadline"]:
             return {"trace": ["retrieve"], "evidence": [], "retrieval_error": "retrieval deadline exceeded",
-                    "retrieval_queries": report, "guard_notes": _notes(state, notes)}
+                    "retrieval_queries": report, "guard_notes": _notes(state, notes), **profile_update}
         kept = merge_results(results)
         if visual_hits:
             # A known figure and its local explanatory context outrank generic
@@ -310,7 +329,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                 unique.setdefault(evidence_key(item), item)
             kept = list(unique.values())[:24]
         update = {"trace": ["retrieve"], "evidence": kept, "guard_notes": _notes(state, notes),
-                  "retrieval_queries": report}
+                  "retrieval_queries": report, **profile_update}
         if visual:
             update["visual_match"] = visual
         if scope is not None and set(scope) - {e.document_id for e in kept}:
@@ -355,7 +374,11 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
             if isinstance(deps.synthesize, Synthesis):
                 # Reset on every attempt. A preflight rejection must not reuse the previous packet.
                 update.update(shown_evidence=[], context_budget=None, llm_calls=state["llm_calls"])
-                prepared = deps.synthesize.prepare(state["question"], state["evidence"], obs or None, state.get("feedback"))
+                compact_kw = ({"compact": use_compact(state)}
+                              if complex_enabled or type(deps.synthesize) is Synthesis else {})
+                prepared = deps.synthesize.prepare(state["question"], state["evidence"], obs or None, state.get("feedback"), **compact_kw)
+                if use_compact(state) and prepared.context_budget is not None:
+                    update["complex_answer_policy_used"] = True
                 update.update(shown_evidence=prepared.evidence, context_budget=prepared.context_budget)
                 scope = state.get("document_ids") or []
                 visual = state.get("visual_match") or {}
@@ -375,8 +398,15 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                                                   state.get("feedback"))
         except PromptTooLong as e:  # the same prompt would fail again: do not burn a retry on it
             update.update(draft=None, no_retry=True, feedback=f"contexte saturé : {e}")
-        except OutputTruncated as e:  # a longer retry under the same limit would be cut again
-            update.update(draft=None, no_retry=True, feedback=str(e))
+        except OutputTruncated as e:
+            if use_compact(state):
+                # A single shorter resynthesis can repair an overlong draft;
+                # never parse or expose the truncated output. Existing call,
+                # time and retry limits still apply.
+                update.update(draft=None, feedback="Previous output was truncated. Return a shorter complete JSON answer; "
+                              "use concise bullets or table cells, no repetition, and preserve all supported requested parts.")
+            else:
+                update.update(draft=None, no_retry=True, feedback=str(e))
         except (ValidationError, ValueError) as e:  # the model broke the answer schema
             update.update(draft=None, feedback=f"réponse invalide : {e}")
         return update
@@ -436,9 +466,11 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         # A malformed judge response is not the draft's fault. Retry only the
         # review contract, once per request, within the same call/time budget.
         errors = list(state.get("review_errors", []))
+        compact_kw = ({"compact": True} if use_compact(state) and
+                      getattr(deps.claim_judge, "supports_compact_review", False) is True else {})
         try:
             try:
-                verdict = validate_review(deps.claim_judge(state["question"], draft, cited), draft, cited)
+                verdict = validate_review(deps.claim_judge(state["question"], draft, cited, **compact_kw), draft, cited)
             except ReviewContractError as exc:
                 can_retry_review = (not errors and update["llm_calls"] < cfg.max_llm_calls
                                     and deps.clock() <= state["deadline"])
@@ -448,7 +480,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                     raise
                 update["llm_calls"] += 1
                 try:
-                    verdict = validate_review(deps.claim_judge(state["question"], draft, cited, repair=True), draft, cited)
+                    verdict = validate_review(deps.claim_judge(state["question"], draft, cited, repair=True, **compact_kw), draft, cited)
                 except ReviewContractError as second:
                     errors.append(str(second))
                     raise
@@ -492,11 +524,12 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         scope = state.get("document_ids")
         kw = {} if scope is None else {"document_ids": scope}
         notes, groups, reports = [], [], list(state.get("retrieval_queries") or [])
+        _, search = request_retriever(state)
         for topic in list(dict.fromkeys(topics))[:2]:
             if deps.clock() > state["deadline"] or not safe_review_text(topic) or len(topic) > 200:
                 break
             try:
-                hits, rejected = filter_evidence(deps.retrieve(topic, state["user"]["groups"], **kw))
+                hits, rejected = filter_evidence(search(topic, state["user"]["groups"], **kw))
             except Exception as exc:
                 notes.append(f"correction retrieval failed ({type(exc).__name__})")
                 continue
@@ -509,7 +542,16 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         if groups:
             # Prioritize newly searched topics, preserve the previous packet and fill from the original candidates.
             previous = state.get("shown_evidence") or state["evidence"]
-            merged = merge_results([*groups, previous, state["evidence"]])
+            if use_compact(state):
+                # Supported keys from the previous review are prioritization
+                # hints only. A fresh full review is still mandatory.
+                history = state.get("claim_reviews") or []
+                supported = {k for c in (history[-1]["claims"] if history else [])
+                             if c["verdict"] == "supported" for k in c["sources"]}
+                previous = sorted(previous, key=lambda e: source_key(e) not in supported)
+                merged = merge_repair_results(groups, previous, state["evidence"])
+            else:
+                merged = merge_results([*groups, previous, state["evidence"]])
             if scope is None or set(scope).issubset({e.document_id for e in merged}):
                 update["evidence"] = merged
         return {**update, "guard_notes": _notes(state, notes), "retrieval_queries": reports, "repair_topics": []}

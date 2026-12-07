@@ -8,7 +8,7 @@ from pathlib import Path
 from MantiClone.agent.graph import run_agent
 from MantiClone.generation import synthesize as syn
 from MantiClone.generation.schema import AnswerOut
-from MantiClone.generation.claim_review import ClaimReview, UnitReview
+from MantiClone.generation.claim_review import ClaimReview, UnitReview, CompactUnitReview
 
 USER = {"id": "trace", "groups": ["maintenance"]}
 
@@ -24,7 +24,7 @@ class Tap:
         schema = kw.get("format") or {}
         title = schema.get("title", "") if isinstance(schema, dict) else ""
         record = {"messages": [{k: v for k, v in m.items() if k != "images"} for m in (kw.get("messages") or [])], "schema": bool(schema),
-                  "kind": "cloud vision" if title == "CloudPhotoObservations" else "vision" if title == "PhotoObservations" else "claim review" if title in ("ClaimReview", "UnitReview") else ("legacy review" if title == "JudgeOut" else "synthesis"),
+                  "kind": "cloud vision" if title == "CloudPhotoObservations" else "vision" if title == "PhotoObservations" else "claim review" if title in ("ClaimReview", "UnitReview", "CompactUnitReview") else ("legacy review" if title == "JudgeOut" else "synthesis"),
                   "model": kw.get("model")}
         try:
             res = self._client.chat(**kw)
@@ -61,8 +61,12 @@ def _parse(content: str, kind="synthesis") -> str:
                 review = UnitReview.model_validate_json(content)
                 return f"OK units={len(review.units)} missing={len(review.missing)}"
             except ValueError:
-                review = ClaimReview.model_validate_json(content)
-                return f"OK claims={len(review.claims)} missing={len(review.missing)}"
+                try:
+                    review = CompactUnitReview.model_validate_json(content)
+                    return f"OK compact units={len(review.units)} missing={len(review.missing)}"
+                except ValueError:
+                    review = ClaimReview.model_validate_json(content)
+                    return f"OK claims={len(review.claims)} missing={len(review.missing)}"
         if kind == "legacy review":
             from MantiClone.generation.judge import JudgeOut
             review = JudgeOut.model_validate_json(content)
@@ -104,6 +108,10 @@ def render(trace: dict) -> str:
         lines.append(f"  {i:>2} {e.document_id}/{e.element_id:<14} {e.modality:<9} p{e.page:<3} {len(e.text):>5} chars  ({e.why})  [{mark}]")
     if out.get("document_ids") is not None:
         lines.insert(2, f"DOCUMENT SCOPE: {', '.join(out['document_ids']) or 'none'} ({out.get('document_route', '-')})")
+    if out.get("retrieval_profile_used"):
+        lines.insert(2, f"ADAPTIVE RETRIEVAL: {out['retrieval_profile_used']}")
+    if out.get("complex_answer_policy_used"):
+        lines.insert(2, "COMPLEX ANSWER POLICY: compact evidence packet + numbered review sources")
     if out.get("vision_status"):
         lines.insert(2, "CLOUD VISION: " + out["vision_status"] + " (observations unverified)")
     if visual := out.get("visual_match"):
