@@ -1,2 +1,3 @@
 {"id": "B24", "reason": "rolling 24-hour benchmark quota reached", "attempts": [], "quota_wait_s": 0.0, "at": 1796520771.9272115}
 {"id": "B24", "reason": "rolling 24-hour benchmark quota reached", "attempts": [], "quota_wait_s": 0.0, "at": 1796563602.7828732}
+{"id": "S03", "reason": "provider returned HTTP 429", "attempts": [{"model": "openai/gpt-oss-120b", "reserved_tokens": 4975, "usage_tokens": 2809, "http_status": null}, {"model": "qwen/qwen3.8-27b", "reserved_tokens": 3507, "usage_tokens": null, "http_status": 429}], "quota_wait_s": 0.0, "at": 1796634153.6565044}
