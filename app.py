@@ -118,7 +118,12 @@ if job is not None:
         audit.log_event("run_failed", user, error=ss.error)
 
 san_demo_enabled = os.environ.get("MAINTIDOC_SAN_QLORA_DEMO") == "1"
-tabs = st.tabs(["Chat", "Tickets"] + (["Fine-tuning SAN"] if san_demo_enabled else []))
+# Optional local demo only: MLflow has no per-user MaintiDoc authentication.
+mlflow_demo_enabled = (os.environ.get("MAINTIDOC_MLFLOW_UI") == "1"
+                       and st.get_option("server.address") in ("127.0.0.1", "localhost")
+                       and "maintenance" in user.get("groups", []))
+tabs = st.tabs(["Chat", "Tickets"] + (["Fine-tuning SAN"] if san_demo_enabled else [])
+               + (["MLflow"] if mlflow_demo_enabled else []))
 chat_tab, tickets_tab = tabs[:2]
 
 with chat_tab:
@@ -343,3 +348,13 @@ if san_demo_enabled:
             st.info("Module de démonstration SAN non installé.")
         else:
             render_san_demo(user, connect)
+
+
+if mlflow_demo_enabled:
+    with tabs[-1]:
+        try:
+            from eval.mlflow_ui import render as render_mlflow
+        except ModuleNotFoundError:
+            st.info("Module MLflow local non installé.")
+        else:
+            render_mlflow(user, st.get_option("server.address"))

@@ -19,7 +19,7 @@ uv run python eval/import_mlflow.py --dry-run
 2. Import actual benchmarks. The first command installs the isolated MLflow dependency and its dependencies into uv's cache; it does not update `uv.lock`.
 
 ```powershell
-uv run --no-project --python 3.12 --with mlflow==3.5.1 python eval/import_mlflow.py
+uv run --no-project --python 3.12 --with mlflow==3.5.1 --with sqlalchemy==2.0.44 python eval/import_mlflow.py
 ```
 
 3. Optional but recommended: also import QLoRA. Select the *results* ZIP (not the adapter-only ZIP, demo patch or multi-GB GGUF). If multiple results archives exist, select the specific run you intend to present.
@@ -27,7 +27,7 @@ uv run --no-project --python 3.12 --with mlflow==3.5.1 python eval/import_mlflow
 ```powershell
 $zip = Get-ChildItem "$env:USERPROFILE\Downloads\san_qlora_results_*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if ($zip) {
-    uv run --no-project --python 3.12 --with mlflow==3.5.1 python eval/import_mlflow.py --qlora "$($zip.FullName)"
+    uv run --no-project --python 3.12 --with mlflow==3.5.1 --with sqlalchemy==2.0.44 python eval/import_mlflow.py --qlora "$($zip.FullName)"
 } else {
     Write-Host "SAN results ZIP not found in Downloads; skip QLoRA for now."
 }
@@ -38,7 +38,7 @@ An identical snapshot is imported once. A resumed benchmark whose results change
 4. Open a dashboard (from repo root, leave this command running while viewing):
 
 ```powershell
-uv run --no-project --python 3.12 --with mlflow==3.5.1 mlflow server --backend-store-uri sqlite:///eval/mlflow_tracking/tracking.db --default-artifact-root eval/mlflow_tracking/artifacts --no-serve-artifacts --host 127.0.0.1 --port 5000
+uv run --no-project --python 3.12 --with mlflow==3.5.1 --with sqlalchemy==2.0.44 mlflow server --backend-store-uri sqlite:///eval/mlflow_tracking/tracking.db --default-artifact-root eval/mlflow_tracking/artifacts --no-serve-artifacts --host 127.0.0.1 --port 5000 --workers 1
 ```
 
 Visit http://127.0.0.1:5000. Stop the server with Ctrl+C. The tracking DB and artifacts remain.
@@ -57,3 +57,18 @@ Explicit field allowlists for numeric metrics and identifiers. No raw prompt, an
 ## Validation and limits
 
 18 offline tests passed in sandbox Python 3.13 using synthetic schema-conforming fixtures and an MLflow client double. Real archived benchmark directories and the actual Kaggle ZIP remain on the user's PC. Sandbox DNS access to PyPI failed and MLflow is not installed, so real MLflow persistence and browser UI were not tested here. The importer checks parameter/metric and artifact readback on the actual user run; its completed-run deduplication is sequential, not a concurrency lock. Full project regression remains the user's validation. No Groq quota used. No rerun of benchmarks required.
+
+## Optional Streamlit launcher (8B UI follow-up)
+
+The user confirmed 26 snapshots imported with zero rejections using the SQLAlchemy 2.0.44 pin. The multi-worker Windows server produced WinError 10022; use one worker. The optional tab starts the same pinned server from the already installed uv cache (offline), not a new MLflow service implementation. No new package is added to the project environment.
+
+```powershell
+$env:MAINTIDOC_MLFLOW_UI="1"
+uv run streamlit run app.py --server.address 127.0.0.1
+```
+
+Log in with an existing maintenance-group account. Open **MLflow**, click **Lancer MLflow** if stopped, then **Ouvrir le tableau de bord MLflow**. If still starting, use **Actualiser l’état MLflow**. If a matching MLflow version already responds on localhost:5000, the tab reuses it without launching a second process; verify that the experiments are those of MaintiDoc. If another service is listening, stop it yourself or use the manual command after resolving the conflict. No arbitrary ports, commands, URLs, or paths are supplied by the browser. The version probe is not authentication or proof of the selected database.
+
+The server opens a separate console on Windows; Ctrl+C there stops it. Closing Streamlit does not necessarily stop MLflow. The launcher excludes application secrets from the child environment and uses no shell. If the offline cache is absent, run the manual pinned server command once with internet access. Never use this flag on a shared, forwarded, proxied or remote deployment: the dashboard itself has no MaintiDoc ACL, even when the Streamlit tab is gated. It is intentionally not embedded in an iframe; do not disable MLflow's frame protections. The standard two tabs (and optional SAN tab) remain unchanged when this option is unset. MLflow snapshots are still refreshed through the importer after finished benchmarks, not automatically on chat requests.
+
+Launcher validation: 21 new offline tests, plus the original 18 importer tests, passed in the sandbox. Three negative mutations (remote bind allowed, duplicate process launch allowed, application environment inherited) were detected. Actual Streamlit, MLflow, Windows process startup, the cached uv environment and browser link require the local smoke test; no real process was started in the sandbox.
