@@ -117,7 +117,9 @@ if job is not None:
     if job.error:
         audit.log_event("run_failed", user, error=ss.error)
 
-chat_tab, tickets_tab = st.tabs(["Chat", "Tickets"])
+san_demo_enabled = os.environ.get("MAINTIDOC_SAN_QLORA_DEMO") == "1"
+tabs = st.tabs(["Chat", "Tickets"] + (["Fine-tuning SAN"] if san_demo_enabled else []))
+chat_tab, tickets_tab = tabs[:2]
 
 with chat_tab:
     try:
@@ -331,3 +333,13 @@ with tickets_tab:
         ss.ticket_edit = True
         ss.ticket_title, ss.ticket_description = base.title, base.description
         st.rerun()
+
+
+if san_demo_enabled:
+    with tabs[2]:
+        try:
+            from experiments.san_qlora.demo import render as render_san_demo
+        except ModuleNotFoundError:
+            st.info("Module de démonstration SAN non installé.")
+        else:
+            render_san_demo(user, connect)

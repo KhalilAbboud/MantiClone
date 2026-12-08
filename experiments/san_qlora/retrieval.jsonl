@@ -1,0 +1,17 @@
+{"id": "wording_A01", "target": "A01", "retrieved_ids": ["A01", "X03", "A05"], "hit_at_3": true}
+{"id": "wording_A04", "target": "A04", "retrieved_ids": ["X01", "N05", "A04"], "hit_at_3": true}
+{"id": "wording_N02", "target": "N02", "retrieved_ids": ["N02", "N01", "N06"], "hit_at_3": true}
+{"id": "fact_N04", "target": "N04", "retrieved_ids": ["N04", "P06", "A03"], "hit_at_3": true}
+{"id": "fact_N05", "target": "N05", "retrieved_ids": ["N05", "N04", "P06"], "hit_at_3": true}
+{"id": "fact_D01", "target": "D01", "retrieved_ids": ["D01", "I04", "A01"], "hit_at_3": true}
+{"id": "wording_D04", "target": "D04", "retrieved_ids": ["D01", "D03", "D04"], "hit_at_3": true}
+{"id": "fact_D06", "target": "D06", "retrieved_ids": ["D06", "L06", "L05"], "hit_at_3": true}
+{"id": "wording_L01", "target": "L01", "retrieved_ids": ["I05", "L01", "L00"], "hit_at_3": true}
+{"id": "fact_L02", "target": "L02", "retrieved_ids": ["L02", "L04", "L01"], "hit_at_3": true}
+{"id": "wording_L03", "target": "L03", "retrieved_ids": ["L03", "L02", "I04"], "hit_at_3": true}
+{"id": "fact_L04", "target": "L04", "retrieved_ids": ["L06", "L04", "P01"], "hit_at_3": true}
+{"id": "wording_L05", "target": "L05", "retrieved_ids": ["L05", "D06", "A07"], "hit_at_3": true}
+{"id": "wording_P04", "target": "P04", "retrieved_ids": ["P03", "N04", "P04"], "hit_at_3": true}
+{"id": "wording_P07", "target": "P07", "retrieved_ids": ["P07", "P05", "N04"], "hit_at_3": true}
+{"id": "fact_I02", "target": "I02", "retrieved_ids": ["I02", "P01", "I01"], "hit_at_3": true}
+{"id": "fact_I03", "target": "I03", "retrieved_ids": ["I03", "L04", "P01"], "hit_at_3": true}
