@@ -5,6 +5,7 @@ import http.client
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -48,6 +49,19 @@ def command(uv):
             '--host', HOST, '--port', str(PORT), '--workers', '1']
 
 
+def _port_available():
+    """Confirm that the fixed loopback port can be bound without sharing it."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            # Windows permits address sharing in some cases; require exclusive use.
+            if os.name == 'nt':
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind((HOST, PORT))
+        return True
+    except OSError:
+        return False
+
+
 def probe():
     """Check fixed local endpoint without proxies or redirects. Never probe arbitrary URLs."""
     connection = http.client.HTTPConnection(HOST, PORT, timeout=0.5)
@@ -56,6 +70,10 @@ def probe():
             connection.connect()
         except ConnectionRefusedError:
             return 'stopped'
+        except TimeoutError:
+            # Windows may take longer than our HTTP timeout to report a
+            # refused connection. A timeout alone cannot prove the port is free.
+            return 'stopped' if _port_available() else 'occupied'
         # Any other connection problem is not proof of a free port.
         connection.request('GET', '/version')
         response = connection.getresponse()

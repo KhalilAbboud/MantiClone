@@ -107,7 +107,15 @@ def test_connection_failure(monkeypatch, error, expected):
     conn = Mock()
     conn.connect.side_effect = error
     monkeypatch.setattr(ui.http.client, 'HTTPConnection', lambda *a, **k: conn)
+    # A connect timeout is ambiguous; model the unavailable-port case explicitly.
+    # Free-port timeouts are covered by test_step8b_mlflow_port_fix.py.
+    port_available = Mock(return_value=False)
+    monkeypatch.setattr(ui, '_port_available', port_available)
     assert ui.probe() == expected
+    if isinstance(error, TimeoutError):
+        port_available.assert_called_once_with()
+    else:
+        port_available.assert_not_called()
     conn.close.assert_called_once()
 
 
