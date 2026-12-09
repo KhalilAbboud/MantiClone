@@ -80,7 +80,8 @@ _QUESTION_START = re.compile(
 _FOLLOWUP = re.compile(
     r"(?:\s*[,;.!?]\s*|\s+)"
     r"(?:and\s+|et\s+)?(?:what\s+(?:should|can|do|does|is)|how\s+(?:can|do|should|to)|"
-    r"which\s+(?:checks?|steps?)|que\s+(?:dois|doit|devrais|faire|verifier|faut)|"
+    r"which\s+(?:checks?|steps?)|que\s+(?:(?:je|nous|on)\s+)?"
+    r"(?:dois|doit|devrais|devrait|devons|devrions|peux|peut|pouvons|faire|verifier|faut)|"
     r"qu'est-ce\s+que|comment\s+(?:faire|verifier|diagnostiquer|resoudre)|"
     r"quoi\s+faire|quelles?\s+verifications?)\b")
 _FIRST_PERSON = re.compile(
