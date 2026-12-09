@@ -22,7 +22,7 @@ CODE = re.compile(r"[0-9a-f]{16}")
 TICKET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 DISABLED = "La création de tickets est désactivée sur ce bot."
 DENIED = "La création de tickets est réservée au groupe maintenance."
-NO_SOURCE = "Une réponse sourcée complète sur un seul manuel est nécessaire. Posez d'abord une question de maintenance."
+NO_SOURCE = "Signalez un incident ou demandez explicitement un ticket. Une réponse sourcée complète sur un seul manuel est nécessaire."
 INVALID_ASSET = "Identifiant invalide ou incompatible avec le manuel ou la demande source."
 INVALID_REVIEW = "Confirmation absente, périmée ou non valide. Préparez un nouveau brouillon."
 UNCERTAIN = "Création non confirmée. Consultez l'onglet Tickets dans Streamlit avant toute nouvelle demande. Aucun nouvel essai automatique."
@@ -92,23 +92,41 @@ class TicketFlow:
         self.sources.pop(uid, None)
         self.pending.pop(uid, None)
 
-    def remember(self, uid: int, user: dict, result: dict):
-        """Call only after a full answer was successfully delivered to this user."""
-        self.forget(uid)
+    def candidate(self, user: dict, result: dict, question: str) -> Source | None:
+        """Compute eligibility without arming a ticket before answer delivery."""
         if not self.allowed(user):
-            return
+            return None
         try:
+            from MantiClone.agent.ticket_draft import ticket_intent
+            # Intent comes from the actual operator input, not model prose or OCR.
+            if result.get("question") != question or not ticket_intent(question):
+                return None
             doc = self.service.ticket_document(result, user)
             if not doc or not isinstance(result.get("request_id"), str) or not result["request_id"]:
-                return
+                return None
             context = self.service.ticket_answer_context(result)
             context = context if isinstance(context, str) and len(context) <= 900 else ""
             snapshot = _snapshot(result, context)
             if self.service.ticket_document(snapshot, user) != doc:
-                return
+                return None
+            if snapshot["out"].get("equipment_id") is not None and self.service.draft_for(snapshot, user) is None:
+                return None
         except Exception:
-            return  # a malformed/ineligible result does not enable ticket creation
-        self.sources[uid] = Source(_identity_key(user), snapshot, doc, self.clock() + SOURCE_TTL)
+            return None  # malformed/ineligible result: fail closed
+        return Source(_identity_key(user), snapshot, doc, self.clock() + SOURCE_TTL)
+
+    def remember(self, uid: int, user: dict, source: Source | None):
+        """Arm only a successfully delivered answer for the still-current user."""
+        self.forget(uid)
+        if (source is not None and self.identity(uid) == user and self.allowed(user)
+                and source.identity == _identity_key(user) and self.clock() < source.expires):
+            self.sources[uid] = source
+
+    def available(self, uid: int, user: dict | None) -> bool:
+        if user is None:
+            self.forget(uid)
+            return False
+        return self._source(uid, user) is not None
 
     def prune(self):
         now = self.clock()

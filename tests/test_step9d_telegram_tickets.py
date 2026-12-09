@@ -16,9 +16,12 @@ def message(text, uid=123, chat_type="private", **fields):
             "from": {"id": uid, "is_bot": False}, "text": text, **fields}}
 
 
-def result(status="answered", doc="SAN-MAN-001", asset=None, citations=True):
+REPORT = "I see an orange LED and alarm AL-01 on controller A. What should I check?"
+
+
+def result(status="answered", doc="SAN-MAN-001", asset=None, citations=True, question=REPORT):
     refs = [NS(document_id=doc, page=5, element_id="AL-01")] if citations else []
-    return {"request_id": "abc123", "question": "What does AL-01 mean?", "out": {
+    return {"request_id": "abc123", "question": question, "out": {
         "document_ids": [doc], "equipment_id": asset, "observations": {"alarm_code": "AL-01"},
         "tickets": [{"ticket_id": "INC-104", "title": "PRIVATE_HISTORY"}], "image": b"PRIVATE_IMAGE",
         "final": NS(status=status, answer="Grounded answer", citations=refs, uncertainties=[],
@@ -84,7 +87,7 @@ def env():
 
 
 def ask(env, uid=123):
-    env.bot.handle(message("What does AL-01 mean?", uid))
+    env.bot.handle(message(REPORT, uid))
 
 
 def prepare(env, uid=123, asset="SAN-LAB-2000"):
@@ -121,7 +124,7 @@ def test_opt_in_only():
 
 def test_only_maintenance_sees_button(env):
     env.bot.handle(message("/start"))
-    assert tt.TICKET_BUTTON in buttons(env)
+    assert tt.TICKET_BUTTON not in buttons(env)
     env.bot.handle(message("/start", 456))
     assert tt.TICKET_BUTTON not in buttons(env)
     env.bot.handle(message("/ticket SAN-LAB-2000", 456))
@@ -355,7 +358,7 @@ def test_actual_shared_helpers_contract(monkeypatch):
     monkeypatch.setattr(helpers, "approve_and_create_ticket", service_create)
     api, audit, run = Mock(), Mock(), Mock(return_value=result())
     bot = tg.Bot(api, {123: "tech"}, lambda: {"tech": ["maintenance"]}, run, audit, ticket_service=helpers)
-    bot.handle(message("What does AL-01 mean?"))
+    bot.handle(message(REPORT))
     bot.handle(message("/ticket SAN-LAB-2000"))
     p = bot.tickets.pending[123]
     service_create.assert_not_called()

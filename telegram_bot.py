@@ -507,9 +507,12 @@ class Bot:
     def active_backend(self, uid: int) -> str:
         return self.backend_by_user.get(uid, self.backend)
 
-    def main_keyboard(self, uid: int):
+    def main_keyboard(self, uid: int, *, candidate=False):
+        user = self.identity(uid)
+        include_ticket = self.tickets is not None and (
+            self.tickets.allowed(user) if candidate else self.tickets.available(uid, user))
         return manual_keyboard(self.manual_by_user.get(uid), include_backend=len(self.backend_choices) > 1,
-                               include_ticket=self.tickets is not None and self.tickets.allowed(self.identity(uid)))
+                               include_ticket=include_ticket)
 
     def clear_ticket(self, uid: int):
         if self.tickets is not None:
@@ -535,7 +538,7 @@ class Bot:
         help_message = HELP
         if self.tickets is not None and self.tickets.allowed(self.identity(uid)):
             help_message = HELP.replace("Création de tickets non disponible.",
-                                       "Tickets : /ticket [identifiant] après une réponse sourcée, puis confirmation explicite.")
+                                       "Tickets : après un incident signalé ou une demande explicite et une réponse sourcée complète. /ticket [identifiant], puis confirmation explicite.")
         message = (help_message + "\n\n" if help_text else "") + (
             f"Manuel actif : {MANUAL_NAMES[selected]}.\n"
             f"Backend actif : {BACKEND_NAMES[self.active_backend(uid)]}.\n"
@@ -630,33 +633,34 @@ class Bot:
         question = body.strip() if command in MANUALS else text
         if has_image and not question:
             question = DEFAULT_IMAGE_QUESTION
+        self.clear_ticket(uid)
+        menu = {"reply_markup": self.main_keyboard(uid)} if self.tickets is not None else {}
         if not question or len(question) > MAX_QUESTION:
-            self.api.send(uid, "Envoyez une question en texte (1 à 3000 caractères).")
+            self.api.send(uid, "Envoyez une question en texte (1 à 3000 caractères).", **menu)
             return
         if not has_image and not command and (reply := social_reply(question)) is not None:
-            self.api.send(uid, reply)
+            self.api.send(uid, reply, **menu)
             return
-        self.clear_ticket(uid)
         image = None
         if has_image:
             try:
                 file_id = image_file_id(msg)
                 image = normalize_image(self.api.download_image(file_id))
             except ImageInputError:
-                self.api.send(uid, IMAGE_ERROR)
+                self.api.send(uid, IMAGE_ERROR, **menu)
                 return
             except BotAPIError as exc:
                 if exc.code in {401, 409}:
                     raise
                 print(f"[Telegram] Image download failed: code={exc.code}", flush=True)
-                self.api.send(uid, DOWNLOAD_ERROR)
+                self.api.send(uid, DOWNLOAD_ERROR, **menu)
                 return
             if self.identity(uid) != user:
                 self.api.send(uid, DENIED)
                 return
         progress = "Analyse de l'image et recherche dans les manuels" if has_image else "Recherche dans les manuels"
         backend = self.active_backend(uid)
-        self.api.send(uid, f"{progress} en cours… ({MANUAL_NAMES[manual_id]} · {BACKEND_NAMES[backend]})")
+        self.api.send(uid, f"{progress} en cours… ({MANUAL_NAMES[manual_id]} · {BACKEND_NAMES[backend]})", **menu)
         try:
             result = self.run_request(question, user, self.audit, backend=backend,
                                       equipment_id=None, image=image, manual_id=manual_id)
@@ -675,10 +679,13 @@ class Bot:
         if self.identity(uid) != user:
             self.api.send(uid, DENIED)
             return
-        if self.tickets is not None and self.tickets.allowed(user):
-            self.api.send(uid, answer, reply_markup=self.main_keyboard(uid))
-            if self.identity(uid) == user:
-                self.tickets.remember(uid, user, result)
+        if self.tickets is not None:
+            source = self.tickets.candidate(user, result, question)
+            if self.identity(uid) != user:
+                self.api.send(uid, DENIED, reply_markup=self.main_keyboard(uid))
+                return
+            self.api.send(uid, answer, reply_markup=self.main_keyboard(uid, candidate=source is not None))
+            self.tickets.remember(uid, user, source)
         else:
             self.api.send(uid, answer)
 

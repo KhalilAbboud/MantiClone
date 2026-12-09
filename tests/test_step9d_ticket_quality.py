@@ -23,7 +23,7 @@ def result(answer="AL-01 désigne un chemin FC dégradé. Vérifier DIAG-FC-01."
 def test_explicit_report_and_cited_context_are_separated():
     r = result(limits=["Le code est conventionnel pour le simulateur."])
     d = build_ticket_draft(SAN, question=r["question"], citations=[REF], documentary_context=ticket_answer_context(r))
-    assert d.title == "Incident — Voyant orange et AL-01 sur le contrôleur A."
+    assert d.title == "Incident — AL-01 · Contrôleur A · Orange"
     assert "Symptôme signalé par le technicien" in d.description
     assert "chemin FC dégradé" in d.description and "DIAG-FC-01" in d.description
     assert "SAN-MAN-001 p. 5 (AL-01)" in d.description
