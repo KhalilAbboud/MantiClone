@@ -63,6 +63,7 @@ def fake_service():
         assert draft(res, user)
         return Review(res["out"]["equipment_id"], title, description, res["request_id"], user["id"], tuple(user["groups"]))
     service.ticket_document.side_effect = document
+    service.ticket_answer_context.return_value = "Grounded answer"
     service.bind_ticket_asset.side_effect = bind
     service.draft_for.side_effect = draft
     service.review_ticket.side_effect = review
@@ -141,6 +142,7 @@ def test_source_minimized_no_model_draft_or_image(env):
     source = env.bot.tickets.sources[123].result
     assert set(source) == {"request_id", "question", "out"}
     assert not hasattr(source["out"]["final"], "answer")
+    assert source["out"]["ticket_context"] == "Grounded answer"
     assert not hasattr(source["out"]["final"], "proposed_ticket")
     assert "PRIVATE_HISTORY" not in repr(source) and "PRIVATE_IMAGE" not in repr(source)
     env.service.approve_review.assert_not_called()

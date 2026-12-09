@@ -140,7 +140,7 @@ def test_ticket_is_created_only_by_the_approve_click_with_the_content_shown(env)
     assert env.created == [] and not has_btn(at.tabs[0], "Préparer un ticket") and not has_btn(at, "Approuver et créer")
     at = prepare(at)
     assert env.created == [] and not has_btn(at, "Approuver et créer")
-    assert at.text_input(key="ticket_title").value == "Alerte AL-01 sur SAN-LAB-2000"
+    assert at.text_input(key="ticket_title").value == "Consultation — Que signifie AL-01 ?"
     assert "Historique de l'équipement consulté : INC-104" in at.text_area(key="ticket_description").value
     at.text_input(key="ticket_title").set_value("Technician-reviewed title")
     at.text_area(key="ticket_description").set_value("Technician-reviewed symptom\nExact content.")

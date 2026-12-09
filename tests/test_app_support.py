@@ -43,7 +43,7 @@ def test_job_runs_in_the_background_and_keeps_the_error_type():
 # ---- draft_for -------------------------------------------------------------------------------------------------
 def test_draft_only_for_an_answered_request_on_a_known_equipment():
     d = s.draft_for(result(tickets=[{"ticket_id": "INC-104"}], obs={"alarm_code": "AL-01"}))
-    assert d.title == "Alerte AL-01 sur SAN-LAB-2000" and "INC-104" in d.description and "AL-01" in d.description
+    assert d.title == "Consultation — Que signifie AL-01 ?" and "INC-104" in d.description and "AL-01" in d.description
     for status in ("escalate", "needs_clarification", "insufficient_evidence", "refused"):
         assert s.draft_for(result(status=status)) is None
     assert s.draft_for(result(eq=None)) is None

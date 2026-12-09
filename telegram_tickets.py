@@ -1,7 +1,7 @@
 """Private Telegram ticket review. The existing app_support helpers own ACL,
 asset binding, draft construction, exact-content validation and MCP writes.
 Only an explicit one-time operator confirmation can invoke approve_review.
-No model-generated ticket prose or secrets are used by this UI.
+Only a filtered, bounded documentary excerpt may be retained; model ticket proposals are never used.
 """
 from __future__ import annotations
 
@@ -43,15 +43,16 @@ def _keyboard(*rows):
             "resize_keyboard": True, "is_persistent": True, "one_time_keyboard": False}
 
 
-def _snapshot(result: dict) -> dict:
-    """Retain only inputs actually needed by app_support; never retain image bytes,
-    prompts, drafts produced by the model, full evidence or the model answer.
+def _snapshot(result: dict, context: str = "") -> dict:
+    """Retain minimal inputs and a bounded, filtered documentary excerpt; never
+    retain images, prompts, model ticket proposals or full evidence.
     """
     out = result["out"]
     final = out["final"]
     return {"request_id": result["request_id"], "question": result["question"],
             "out": {"final": SimpleNamespace(status=final.status, citations=copy.deepcopy(final.citations)),
                     "equipment_id": out.get("equipment_id"),
+                    "ticket_context": context,
                     "document_ids": tuple(out.get("document_ids") or ()),
                     "observations": {"alarm_code": (out.get("observations") or {}).get("alarm_code")},
                     "tickets": [{"ticket_id": t.get("ticket_id")} for t in out.get("tickets") or []]}}
@@ -100,7 +101,9 @@ class TicketFlow:
             doc = self.service.ticket_document(result, user)
             if not doc or not isinstance(result.get("request_id"), str) or not result["request_id"]:
                 return
-            snapshot = _snapshot(result)
+            context = self.service.ticket_answer_context(result)
+            context = context if isinstance(context, str) and len(context) <= 900 else ""
+            snapshot = _snapshot(result, context)
             if self.service.ticket_document(snapshot, user) != doc:
                 return
         except Exception:

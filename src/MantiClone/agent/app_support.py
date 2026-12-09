@@ -15,7 +15,7 @@ from MantiClone.retrieval.scope import PRIMARY, SECONDARY, equipment_documents
 from .graph import run_agent
 from .mcp_client import approve_and_create_ticket, proposal_is_safe
 from .runtime import build_agent
-from .ticket_draft import build_ticket_draft
+from .ticket_draft import build_ticket_draft, ticket_answer_context
 from .timing import collect
 
 DEMO_PHOTOS = {"Aucune": None, "Panneau AL-01": "data/demo/panel_AL-01.png",
@@ -157,7 +157,8 @@ def draft_for(result: dict, user: dict | None = None):
     obs = out.get("observations") or {}
     try:
         draft = build_ticket_draft(eq, question=result["question"], alarm_code=obs.get("alarm_code"),
-                                   citations=final.citations, ticket_ids=[t.get("ticket_id") for t in out.get("tickets") or []])
+                                   citations=final.citations, ticket_ids=[t.get("ticket_id") for t in out.get("tickets") or []],
+                                   documentary_context=ticket_answer_context(result))
     except Exception:  # invalid equipment id
         return None
     return draft if proposal_is_safe(draft, eq) else None

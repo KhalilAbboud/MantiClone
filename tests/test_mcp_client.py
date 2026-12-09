@@ -114,7 +114,7 @@ def test_extract_ticket_proposal():
     p2 = extract_ticket_proposal(out_inferred, "Prépare un ticket pour l'alerte AL-01", EQ)
     assert p2 is not None
     assert p2.equipment_id == EQ
-    assert p2.title == "Alerte AL-01 sur SAN-LAB-2000"
+    assert p2.title == "Consultation — Prépare un ticket pour l'alerte AL-01"
     assert "AL-01" in p2.description and "E1" in p2.description
     assert "Le ticket doit être créé" not in p2.description and "fabric A" not in p2.description
 

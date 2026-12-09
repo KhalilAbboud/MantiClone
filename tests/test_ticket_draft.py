@@ -10,16 +10,21 @@ C = lambda doc, el: Citation(document_id=doc, page=5, element_id=el)
 def test_draft_is_built_from_facts_only():
     d = build_ticket_draft("SAN-LAB-2000", question="Que signifie AL-01 ?", citations=[C("SAN-MAN-001", "AL-01"), C("SAN-MAN-001", "FIG-02")],
                            ticket_ids=["INC-104", "INC-117"])
-    assert d.equipment_id == "SAN-LAB-2000" and d.title == "Alerte AL-01 sur SAN-LAB-2000"
-    assert d.description == ("Alerte AL-01 signalée sur SAN-LAB-2000.\nPreuves documentaires (SAN-MAN-001) : AL-01, FIG-02.\n"
-                             "Historique de l'équipement consulté : INC-104, INC-117.\nStatut : brouillon, approbation humaine requise.")
+    assert d.equipment_id == "SAN-LAB-2000" and d.title == "Consultation — Que signifie AL-01 ?"
+    assert "Aucun incident constaté" in d.description and "AL-01" in d.description
+    assert "SAN-MAN-001 p. 5 (FIG-02)" in d.description
+    assert "Historique de l'équipement consulté : INC-104, INC-117." in d.description
+    assert "Statut : brouillon" not in d.description
 
 
-@pytest.mark.parametrize("q,alarm,title", [("alarme AL03", None, "Alerte AL-03 sur SAN-LAB-2000"), ("voyant orange", "AL-02", "Alerte AL-02 sur SAN-LAB-2000"),
-                                          ("AL-02 et al 01", None, "Alerte AL-01, AL-02 sur SAN-LAB-2000"),
-                                          ("voyant orange", None, "Demande de maintenance sur SAN-LAB-2000")])
-def test_alarm_codes_from_question_or_photo(q, alarm, title):
-    assert build_ticket_draft("SAN-LAB-2000", question=q, alarm_code=alarm).title == title
+@pytest.mark.parametrize("q,alarm,codes", [("alarme AL03", None, ("AL-03",)), ("voyant orange", "AL-02", ("AL-02",)),
+                                          ("AL-02 et al 01", None, ("AL-01", "AL-02")), ("voyant orange", None, ())])
+def test_alarm_codes_from_question_or_photo(q, alarm, codes):
+    d = build_ticket_draft("SAN-LAB-2000", question=q, alarm_code=alarm)
+    assert d.title.startswith("Consultation — ")
+    assert all(code in d.description for code in codes)
+    assert ("Codes évoqués" in d.description) == bool(codes)
+    assert "Aucun incident constaté" in d.description
 
 
 def test_only_well_formed_ids_reach_the_text():
