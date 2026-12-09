@@ -1,4 +1,4 @@
-"""MaintiDoc text and image Telegram client. Local long polling; no public listener or ticket writes."""
+"""MaintiDoc text and image Telegram client. Local long polling; optional explicitly approved tickets."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +10,8 @@ import os
 import re
 import time
 from collections.abc import Callable, Mapping
+
+from telegram_tickets import TicketFlow, TICKET_BUTTON, DISABLED as TICKETS_DISABLED, ticket_control
 
 
 HOST = "api.telegram.org"
@@ -59,13 +61,15 @@ CLOUD_NOTICE = ("Les backends cloud envoient les questions et extraits autorisé
                 "ainsi que les photos si sa vision cloud est activée. Utilisez uniquement des données de démonstration autorisées.")
 
 
-def manual_keyboard(selected: str | None, *, include_backend=False) -> dict:
+def manual_keyboard(selected: str | None, *, include_backend=False, include_ticket=False) -> dict:
     """Native private-chat keyboard; the checkmark denotes the user's current scope."""
     def button(label):
         return {"text": ("✓ " if MANUAL_BUTTONS[label] == selected else "") + label}
     rows = [[button("Automatique")], [button("Brocade G620"), button("SAN-MAN-001")]]
     if include_backend:
         rows.append([{"text": BACKEND_MENU}])
+    if include_ticket:
+        rows.append([{"text": TICKET_BUTTON}])
     return {
         "keyboard": rows,
         "resize_keyboard": True,
@@ -482,7 +486,7 @@ def format_answer(result: dict) -> str:
 
 class Bot:
     def __init__(self, api, users: Mapping[int, str], list_users: Callable, run_request: Callable,
-                 audit, *, backend="groq", identify=False, backend_choices=None):
+                 audit, *, backend="groq", identify=False, backend_choices=None, ticket_service=None):
         self.api = api
         self.users = dict(users)
         self.list_users = list_users
@@ -497,16 +501,28 @@ class Bot:
         self.identify = identify
         # Session preferences only. Never store credentials, ACLs or document content here.
         self.manual_by_user: dict[int, str | None] = {}
+        self.tickets = (TicketFlow(ticket_service, api, audit, self.identity, self.main_keyboard)
+                        if ticket_service is not None and not identify else None)
 
     def active_backend(self, uid: int) -> str:
         return self.backend_by_user.get(uid, self.backend)
 
+    def main_keyboard(self, uid: int):
+        return manual_keyboard(self.manual_by_user.get(uid), include_backend=len(self.backend_choices) > 1,
+                               include_ticket=self.tickets is not None and self.tickets.allowed(self.identity(uid)))
+
+    def clear_ticket(self, uid: int):
+        if self.tickets is not None:
+            self.tickets.forget(uid)
+
     def show_backend(self, uid: int):
+        self.clear_ticket(uid)
         active = self.active_backend(uid)
         self.api.send(uid, f"Backend actif : {BACKEND_NAMES[active]}.\nChoisissez un backend pour les prochaines questions.\n\n{CLOUD_NOTICE}",
                       reply_markup=backend_keyboard(active, self.backend_choices))
 
     def select_backend(self, uid: int, backend: str):
+        self.clear_ticket(uid)
         if backend not in self.backend_choices:
             self.api.send(uid, "Backend indisponible ou non autorisé par la configuration du bot.",
                           reply_markup=backend_keyboard(self.active_backend(uid), self.backend_choices))
@@ -516,13 +532,17 @@ class Bot:
 
     def show_manual(self, uid: int, *, help_text=False, backend_changed=False):
         selected = self.manual_by_user.get(uid)
-        message = (HELP + "\n\n" if help_text else "") + (
+        help_message = HELP
+        if self.tickets is not None and self.tickets.allowed(self.identity(uid)):
+            help_message = HELP.replace("Création de tickets non disponible.",
+                                       "Tickets : /ticket [identifiant] après une réponse sourcée, puis confirmation explicite.")
+        message = (help_message + "\n\n" if help_text else "") + (
             f"Manuel actif : {MANUAL_NAMES[selected]}.\n"
             f"Backend actif : {BACKEND_NAMES[self.active_backend(uid)]}.\n"
             "Ces choix s'appliquent aux prochaines questions.")
         if (help_text or backend_changed) and self.active_backend(uid) != "ollama":
             message += "\n\n" + CLOUD_NOTICE
-        self.api.send(uid, message, reply_markup=manual_keyboard(selected, include_backend=len(self.backend_choices) > 1))
+        self.api.send(uid, message, reply_markup=self.main_keyboard(uid))
 
     def identity(self, uid: int):
         account = self.users.get(uid)
@@ -541,6 +561,8 @@ class Bot:
         if incoming is None:
             return
         uid, msg = incoming
+        if self.tickets is not None:
+            self.tickets.prune()
         has_image = "photo" in msg or "document" in msg
         text = msg.get("caption" if has_image else "text")
         text = text.strip() if isinstance(text, str) else ""
@@ -558,10 +580,21 @@ class Bot:
             # No model calls, identity lookup or manual access for unmapped senders.
             self.manual_by_user.pop(uid, None)
             self.backend_by_user.pop(uid, None)
-            if command in {"/start", "/help", "/manual", "/backend"}:
+            self.clear_ticket(uid)
+            if command in {"/start", "/help", "/manual", "/backend"} or (not has_image and ticket_control(text)):
                 self.api.send(uid, DENIED)
             return
+        if has_image and ticket_control(text):
+            self.api.send(uid, "Les commandes de ticket doivent être envoyées en texte, sans image.")
+            return
+        if not has_image and ticket_control(text):
+            if self.tickets is None:
+                self.api.send(uid, TICKETS_DISABLED)
+            else:
+                self.tickets.handle(uid, user, text)
+            return
         if not has_image and command in {"/start", "/help", "/manual"}:
+            self.clear_ticket(uid)
             self.show_manual(uid, help_text=command != "/manual")
             return
         label = button_label(text)
@@ -572,12 +605,14 @@ class Bot:
                 self.show_backend(uid)
             return
         if not has_image and label == BACK_TO_MANUALS:
+            self.clear_ticket(uid)
             self.show_manual(uid)
             return
         if not has_image and label in BACKEND_BUTTONS:
             self.select_backend(uid, BACKEND_BUTTONS[label])
             return
         if not has_image and label in MANUAL_BUTTONS:
+            self.clear_ticket(uid)
             self.manual_by_user[uid] = MANUAL_BUTTONS[label]
             self.show_manual(uid)
             return
@@ -585,6 +620,7 @@ class Bot:
             self.api.send(uid, "Commande inconnue. Utilisez /help.")
             return
         if not has_image and command in MANUALS and not body.strip():
+            self.clear_ticket(uid)
             self.manual_by_user[uid] = MANUALS[command]
             self.show_manual(uid)
             return
@@ -600,6 +636,7 @@ class Bot:
         if not has_image and not command and (reply := social_reply(question)) is not None:
             self.api.send(uid, reply)
             return
+        self.clear_ticket(uid)
         image = None
         if has_image:
             try:
@@ -638,7 +675,12 @@ class Bot:
         if self.identity(uid) != user:
             self.api.send(uid, DENIED)
             return
-        self.api.send(uid, answer)
+        if self.tickets is not None and self.tickets.allowed(user):
+            self.api.send(uid, answer, reply_markup=self.main_keyboard(uid))
+            if self.identity(uid) == user:
+                self.tickets.remember(uid, user, result)
+        else:
+            self.api.send(uid, answer)
 
 
 def poll(api, bot, *, sleep=time.sleep):
@@ -685,7 +727,8 @@ def main(argv=None):
         else:
             users = parse_users(os.environ.get("MAINTIDOC_TELEGRAM_USERS", ""))
             # Import the existing application only for real requests (identify mode needs no database/models).
-            from MantiClone.agent.app_support import run_request
+            from MantiClone.agent import app_support
+            run_request = app_support.run_request
             from MantiClone.agent.audit import AuditLog
             from MantiClone.agent.login import UserStore
             store = UserStore()
@@ -695,7 +738,8 @@ def main(argv=None):
             runners = configured_runners(run_request)
             backend = default_backend(runners)
             bot = Bot(api, users, store.list_users, dispatch_request(runners), AuditLog("data/telegram_audit.jsonl"),
-                      backend=backend, backend_choices=tuple(runners))
+                      backend=backend, backend_choices=tuple(runners),
+                      ticket_service=app_support if os.environ.get("MAINTIDOC_TELEGRAM_TICKETS") == "1" else None)
             print(f"Telegram backends: {', '.join(runners)} (default: {backend}).", flush=True)
         api.call("getMe")
         print("Telegram bot started (ID discovery only)." if args.identify else "MaintiDoc Telegram bot started (private text and image QA).", flush=True)
