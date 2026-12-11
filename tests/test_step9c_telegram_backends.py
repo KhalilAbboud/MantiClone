@@ -180,7 +180,7 @@ def test_configured_runners_with_all_providers():
     optional = {path: Mock() for path in tg.BACKEND_MODULES.values()}
     importer = Mock(side_effect=lambda path: NS(run_request=optional[path]))
     runners = tg.configured_runners(base, env=env, importer=importer)
-    assert list(runners) == list(tg.BACKEND_NAMES)
+    assert list(runners) == [name for name in tg.BACKEND_NAMES if name != "multiagent"]
     assert runners["ollama"] is runners["groq"] is base
     for name, path in tg.BACKEND_MODULES.items():
         assert runners[name] is optional[path]

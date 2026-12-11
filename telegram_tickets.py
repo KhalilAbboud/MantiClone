@@ -53,6 +53,7 @@ def _snapshot(result: dict, context: str = "") -> dict:
             "out": {"final": SimpleNamespace(status=final.status, citations=copy.deepcopy(final.citations)),
                     "equipment_id": out.get("equipment_id"),
                     "ticket_context": context,
+                    **{k: out[k] for k in ("semantic_status", "semantic_intent") if k in out},
                     "document_ids": tuple(out.get("document_ids") or ()),
                     "observations": {"alarm_code": (out.get("observations") or {}).get("alarm_code")},
                     "tickets": [{"ticket_id": t.get("ticket_id")} for t in out.get("tickets") or []]}}
@@ -98,9 +99,19 @@ class TicketFlow:
             return None
         try:
             from MantiClone.agent.ticket_draft import ticket_intent
-            # Intent comes from the actual operator input, not model prose or OCR.
-            if result.get("question") != question or not ticket_intent(question):
+            from MantiClone.agent.multiagent_policy import semantic_ticket_intent
+            semantic = semantic_ticket_intent(result["out"])
+            # The semantic hint is derived from the operator request only, never
+            # the answer or OCR. Explicit refusal and all approval checks remain.
+            if result.get("question") != question:
                 return None
+            if semantic is None:
+                if not ticket_intent(question):
+                    return None
+            else:
+                from MantiClone.agent.ticket_draft import ticket_declined
+                if not semantic or ticket_declined(question):
+                    return None
             doc = self.service.ticket_document(result, user)
             if not doc or not isinstance(result.get("request_id"), str) or not result["request_id"]:
                 return None

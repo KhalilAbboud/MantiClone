@@ -71,10 +71,14 @@ def make_client(backend: str = "ollama"):
 
 def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = True, clip: bool | None = None,
                 images: int | None = None, backend: str = "ollama", adaptive_retrieval: bool | None = None,
-                photo_clip: bool | None = None, groq_vision: bool | None = None):
+                photo_clip: bool | None = None, groq_vision: bool | None = None,
+                semantic_classifier=None):
     """Returns (graph, prompt, model). The spec's 60 s timeout assumes a GPU; a laptop needs minutes."""
+    if semantic_classifier is not None and (backend != "groq" or not judge):
+        raise ConfigError("Le profil multiagent exige Groq et la verification des reponses.")
     client, model = make_client(backend=backend)
-    prompt = load_prompt(f"answer_{os.environ.get('ANSWER_PROMPT', ANSWER_PROMPT_DEFAULT)}")
+    prompt = load_prompt("answer_v4" if semantic_classifier is not None else
+                         f"answer_{os.environ.get('ANSWER_PROMPT', ANSWER_PROMPT_DEFAULT)}")
     fetch_tickets = make_fetch_tickets_fn() if mcp else None
     if clip is None:  # image search is off until measured on the retrieval eval (eval/run_retrieval_eval.py --clip)
         clip = os.environ.get("MAINTIDOC_CLIP", "0") == "1"
@@ -96,7 +100,7 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
     else:
         analyze = None if backend == "groq" else make_analyze_fn(client, model, load_prompt("visual_analysis_v1"))
     v4 = prompt.get("version") == "v4"
-    judge_version = os.environ.get("JUDGE_PROMPT", "v3" if v4 and backend == "groq" else "v2")
+    judge_version = "v3" if semantic_classifier is not None else os.environ.get("JUDGE_PROMPT", "v3" if v4 and backend == "groq" else "v2")
     claim_judge = legacy_judge = None
     if judge:
         judge_model = os.environ.get("GROQ_JUDGE_MODEL", model) if backend == "groq" else model
@@ -108,6 +112,10 @@ def build_agent(conn, timeout_s: float = 900, judge: bool = True, mcp: bool = Tr
                 judge=legacy_judge, claim_judge=claim_judge,
                 fetch_tickets=fetch_tickets, ocr=ocr_fn, document_router=route_documents,
                 match_photo=make_photo_match_fn(conn, clip_enabled=photo_clip), cloud_vision=cloud_vision)
+    if semantic_classifier is not None:
+        if not v4 or claim_judge is None:
+            raise ConfigError("Le profil multiagent exige answer_v4 et le juge de revendications v3.")
+        deps.semantic_classifier = semantic_classifier
     if adaptive_retrieval is None:
         adaptive_retrieval = prompt.get("version") == "v4" and os.environ.get("MAINTIDOC_ADAPTIVE_RETRIEVAL", "1") == "1"
     return build_graph(deps, AgentConfig(timeout_s=timeout_s, localize_replies=prompt.get("version") == "v4",

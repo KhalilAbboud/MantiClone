@@ -47,16 +47,34 @@ def run_request(question: str, user: dict, audit, *, image: bytes | None = None,
                 manual_id: str | None = None) -> dict:
     """Runs the whole graph for an authenticated user and writes the audit record. Returns what the page shows."""
     # Preserve the local laptop path; verify Groq answers by default.
+    multiagent = backend == "multiagent"
+    if multiagent:
+        import os
+        from .runtime import ConfigError
+        if os.environ.get("MAINTIDOC_MULTIAGENT") != "1":
+            raise ConfigError("Le profil multiagent est desactive.")
+        if judge is False:
+            raise ConfigError("La verification est obligatoire en mode multiagent.")
+        from providers.semantic_router import classify_indexed
+        judge = True
     if judge is None:
         judge = backend == "groq"
     t0 = time.time()
     with connect() as conn:
-        graph, prompt, model = build_agent(conn, timeout_s, judge=judge, backend=backend)
+        if multiagent:
+            graph, prompt, model = build_agent(conn, timeout_s, judge=True, backend="groq",
+                semantic_classifier=lambda question, user, **scope: classify_indexed(conn, question, user, **scope))
+        else:
+            graph, prompt, model = build_agent(conn, timeout_s, judge=judge, backend=backend)
         with collect() as calls:
             scope = {} if manual_id is None else {"manual_id": manual_id}
             out = run_agent(graph, question, user, image=image, equipment_id=equipment_id, **scope)
     elapsed = time.time() - t0
-    rid = audit.log_request(out, user, question, elapsed, prompt=prompt["version"], model=model, judge=judge)
+    meta = {}
+    if multiagent:
+        from .multiagent_policy import audit_metadata
+        meta = audit_metadata(out)
+    rid = audit.log_request(out, user, question, elapsed, prompt=prompt["version"], model=model, judge=judge, **meta)
     return {"out": out, "question": question, "elapsed": elapsed, "request_id": rid, "prompt": prompt["version"],
             "model": model, "calls": calls}
 
@@ -115,6 +133,12 @@ def ticket_document(result: dict | None, user: dict) -> str | None:
     if not result or not result.get("request_id") or not may_create_ticket(user):
         return None
     out, final = result["out"], result["out"]["final"]
+    from .multiagent_policy import semantic_ticket_intent
+    semantic = semantic_ticket_intent(out)
+    if semantic is not None:
+        from .ticket_draft import ticket_declined
+        if not semantic or ticket_declined(result.get("question", "")):
+            return None
     docs = set(out.get("document_ids") or ()) | {c.document_id for c in final.citations}
     if final.status != "answered" or not final.citations or len(docs) != 1:
         return None

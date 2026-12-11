@@ -26,6 +26,14 @@ class AgentState(TypedDict, total=False):
     manual_id: str | None  # optional operator-selected manual, not an equipment ID
     document_ids: list[str]  # selected manual scope, not a permission grant
     document_route: str  # diagnostic reason for the selection
+    semantic_status: str
+    semantic_intent: str
+    semantic_reason: str
+    semantic_terms: list[str]
+    semantic_attempted: bool
+    semantic_elapsed_s: float
+    semantic_input_count: int | None
+    semantic_output_count: int | None
     retrieval_profile_used: str  # actual wide/rerank choice for an adaptive request
     complex_answer_policy_used: bool  # compact synthesis packet was prepared
     retrieval_queries: list[dict]  # query and authorized candidate keys, for diagnostics

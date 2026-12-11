@@ -174,6 +174,12 @@ def incident_report(question: str) -> str:
     return ""
 
 
+def ticket_declined(question: str) -> bool:
+    """Retain the existing explicit refusal guard even with a semantic intent."""
+    text = _fold(safe_ticket_text(question))
+    return not text or bool(_NO_TICKET.search(text))
+
+
 def ticket_intent(question: str) -> str | None:
     """A ticket affordance is for an operator report or an explicit request.
 

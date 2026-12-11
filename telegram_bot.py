@@ -36,7 +36,7 @@ MANUAL_BUTTONS = {
 }
 MANUAL_NAMES = {manual: label for label, manual in MANUAL_BUTTONS.items()}
 BACKEND_NAMES = {
-    "ollama": "Ollama", "groq": "Groq", "cloudflare": "Cloudflare",
+    "ollama": "Ollama", "groq": "Groq", "cloudflare": "Cloudflare", "multiagent": "Multi-agent (CF + Groq)",
     "nvidia": "NVIDIA", "gemini": "Gemini", "gemma": "Gemma / Flash Lite",
     "zai": "Z.ai", "openrouter": "OpenRouter",
 }
@@ -52,12 +52,14 @@ BACKEND_MODULES = {
 }
 BACKEND_KEYS = {
     "ollama": (), "groq": ("GROQ_API_KEY",),
+    "multiagent": ("GROQ_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"),
     "cloudflare": ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"),
     "nvidia": ("NVIDIA_API_KEY",), "gemini": ("GEMINI_API_KEY",),
     "gemma": ("GEMINI_API_KEY",), "zai": ("ZAI_API_KEY",),
     "openrouter": ("OPENROUTER_API_KEY",),
 }
-CLOUD_NOTICE = ("Les backends cloud envoient les questions et extraits autorisés au fournisseur sélectionné, "
+CLOUD_NOTICE = ("Le mode multi-agent utilise Cloudflare pour le routage texte et Groq pour la réponse et la vérification. "
+                "Les backends cloud envoient les questions et extraits autorisés au fournisseur sélectionné, "
                 "ainsi que les photos si sa vision cloud est activée. Utilisez uniquement des données de démonstration autorisées.")
 
 
@@ -124,9 +126,11 @@ def configured_runners(base_runner, *, env=None, importer=None):
         raise BotConfigError("MAINTIDOC_TELEGRAM_BACKENDS must be a comma-separated list of supported backend names.")
     runners = {}
     for name in BACKEND_NAMES:
+        if name == "multiagent" and env.get("MAINTIDOC_MULTIAGENT") != "1":
+            continue
         if name not in allowed or not all(env.get(key, "").strip() for key in BACKEND_KEYS[name]):
             continue
-        if name in ("ollama", "groq"):
+        if name in ("ollama", "groq", "multiagent"):
             runners[name] = base_runner
             continue
         try:

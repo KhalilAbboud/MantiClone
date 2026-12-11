@@ -101,7 +101,7 @@ with st.sidebar:
         ss.clear()
         st.rerun()
     st.divider()
-    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"] + (["cloudflare"] if run_cloudflare_request else []) + (["nvidia"] if run_nvidia_request else []) + (["gemini"] if run_gemini_request else []) + (["gemma"] if run_gemma_request else []) + (["zai"] if run_zai_request else []) + (["openrouter"] if run_openrouter_request else []), index=0,
+    backend = st.selectbox("🔧 Backend modèle", ["ollama", "groq"] + (["multiagent"] if os.environ.get("MAINTIDOC_MULTIAGENT") == "1" and run_cloudflare_request else []) + (["cloudflare"] if run_cloudflare_request else []) + (["nvidia"] if run_nvidia_request else []) + (["gemini"] if run_gemini_request else []) + (["gemma"] if run_gemma_request else []) + (["zai"] if run_zai_request else []) + (["openrouter"] if run_openrouter_request else []), index=0,
                            help="Groq, Cloudflare, NVIDIA, Google, Z.ai et OpenRouter utilisent leurs propres identifiants dans .env.")
 
 st.title("🛠️ MaintiDoc")
@@ -135,12 +135,14 @@ with chat_tab:
         st.error("Catalogue des manuels indisponible. Réessayez après rétablissement de la connexion.")
     with st.form("ask"):
         manual_choice = st.selectbox("Manuel PDF", ["__auto__", *manuals], key="manual_choice",
-                                     format_func=lambda doc: "Automatique (Brocade par défaut)" if doc == "__auto__" else manuals.get(doc, str(doc)),
+                                     format_func=lambda doc: ("Automatique (routage sémantique)" if backend == "multiagent" else "Automatique (Brocade par défaut)") if doc == "__auto__" else manuals.get(doc, str(doc)),
                                      help="Choisissez un manuel pour limiter la recherche, ou Automatique pour le routage et les comparaisons.",
                                      disabled=not catalog_ok)
         manual_id = None if manual_choice == "__auto__" else manual_choice
         question = st.text_area("Question ou symptôme", height=100)
-        if backend == "groq" and os.environ.get("MAINTIDOC_GROQ_VISION") == "1":
+        if backend == "multiagent":
+            st.caption("Multi-agent : question et indices du catalogue envoyés à Cloudflare ; réponse et vérification via Groq. Photos : pipeline image Groq existant, sans classificateur texte.")
+        if backend in ("groq", "multiagent") and os.environ.get("MAINTIDOC_GROQ_VISION") == "1":
             st.caption("Vision Groq activée : les photos soumises sont envoyées à Groq pour analyse. Ne joignez pas de données confidentielles.")
         if backend == "cloudflare":
             st.caption("Cloudflare : questions et sources autorisees envoyees a Workers AI. N'envoyez pas de donnees confidentielles.")
@@ -182,6 +184,9 @@ with chat_tab:
         st.error(f"Configuration : {ss.error_detail}" if ss.get("error_detail") else f"Erreur : {ss.error}")
     if res:
         out, final = res["out"], res["out"]["final"]
+        if out.get("semantic_status"):
+            st.caption(f"Agent 1 (Cloudflare) : {out['semantic_status']} / {out.get('semantic_intent', '—')} · "
+                       f"{', '.join(out.get('document_ids') or []) or '—'} · {out.get('semantic_elapsed_s', 0.0):.2f} s")
         kind, label = STATUS.get(final.status, ("info", "Statut inconnu"))
         getattr(st, kind)(label)
         # Only a conservative subset of answer Markdown is rendered. Everything

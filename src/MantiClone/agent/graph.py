@@ -26,6 +26,7 @@ from .guard import filter_evidence, filter_observations, filter_tickets
 from .photo_match import best_match, element_text, tokens
 from .reply_language import english_reply
 from .state import AgentState
+from .multiagent_policy import (add_semantic_query, next_after_semantic, route_update, semantic_text_request)
 from .safety import alarm_codes, hard_stop, led_clarification, observation_text, triage
 
 EQUIPMENT_RE = ASSET_RE  # historical evaluation import
@@ -79,6 +80,7 @@ class Deps:
     claim_judge: Callable[..., ClaimReview] | None = None
     match_photo: Callable[..., VisualMatch | None] | None = None
     cloud_vision: bool = False  # model-derived text is a hint, never a scope or asset identifier
+    semantic_classifier: Callable[..., object] | None = None  # opt-in text-only classifier
 
 
 def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
@@ -249,8 +251,19 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                                     "uncertainty": ("The equipment information conflicts." if english(state) else
                                                     "Les indications d'équipement sont contradictoires.")}
                 return update
+        if deps.semantic_classifier is not None:
+            if semantic_text_request(state):
+                # The semantic node uses the current ACL catalog and the existing LED
+                # guard. The hard stop and explicit conflicts above always win.
+                update.update(document_ids=list(route.document_ids), document_route=route.reason)
+                return update
+            update.update(semantic_status="not_applicable", semantic_reason="photo_or_observations")
         update["triage"] = led_clarification(state["question"], obs, route, has_image=bool(state.get("image")), english=english(state))
         return update
+
+    def semantic_route(state: AgentState):
+        return route_update(state, deps.semantic_classifier, clock=deps.clock,
+                            budget_error=out_of_budget(state), english=english(state))
 
     def escalate(state: AgentState):
         t = state["triage"]
@@ -292,6 +305,7 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         profile_update = {"retrieval_profile_used": selected_profile} if selected_profile else {}
         queries = (plan_queries(query, document_ids=scope or ())
                    if cfg.adaptive_retrieval and not state.get("image") and not code else (query,))
+        queries = add_semantic_query(queries, state, safe_text=safe_review_text)
         results, notes, report = [], visual_notes, []
         for part in queries:
             # Bound the additional local retrieval work by the existing deadline.
@@ -613,18 +627,25 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         return "retry" if state["retries"] < cfg.max_retries and not out_of_budget(state) else "abstain"
 
     def after_authz(state: AgentState):
-        if not state["user"].get("groups"):
+        if not state["user"].get("groups") or (deps.semantic_classifier is not None and not state["user"].get("id")):
             return "refuse"
         return "analyze_image" if state.get("image") else "gate"
 
     def after_gate(state: AgentState):
-        return {"escalate": "escalate", "clarify": "clarify"}.get((state["triage"] or {}).get("kind"), "retrieve")
+        stop = {"escalate": "escalate", "clarify": "clarify"}.get((state["triage"] or {}).get("kind"))
+        if stop:
+            return stop
+        if deps.semantic_classifier is not None and semantic_text_request(state):
+            return "semantic_route"
+        return "retrieve"
 
     g = StateGraph(AgentState)
     nodes = [("authz", authz), ("refuse", refuse), ("analyze_image", analyze_image), ("gate", gate),
              ("escalate", escalate), ("clarify", clarify), ("retrieve", retrieve), ("photo_gate", photo_gate),
              ("synthesize", synthesize), ("verify", verify), ("retry", retry), ("respond", respond),
              ("abstain", abstain)]
+    if deps.semantic_classifier is not None:
+        nodes.append(("semantic_route", semantic_route))
     if deps.fetch_tickets is not None:
         nodes.append(("enrich_mcp", enrich_mcp))
     for name, fn in nodes:
@@ -633,6 +654,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
     g.add_conditional_edges("authz", after_authz)
     g.add_edge("analyze_image", "gate")
     g.add_conditional_edges("gate", after_gate)
+    if deps.semantic_classifier is not None:
+        g.add_conditional_edges("semantic_route", next_after_semantic)
     nxt = "enrich_mcp" if deps.fetch_tickets is not None else "synthesize"
     if deps.fetch_tickets is not None:
         g.add_edge("enrich_mcp", "synthesize")
