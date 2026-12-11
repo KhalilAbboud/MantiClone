@@ -37,9 +37,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--live", action="store_true", help="Explicitly allow sending these synthetic questions to Cloudflare Workers AI")
     ap.add_argument("--user", default="tech-1", help="Existing MaintiDoc account (password prompted privately)")
+    ap.add_argument("--case", action="append", choices=[row[0] for row in CASES],
+                    help="Run only the specified probe(s); repeat this option for multiple cases")
     args = ap.parse_args(argv)
+    selected = tuple(row for row in CASES if not args.case or row[0] in args.case)
     if not args.live:
-        print(f"{len(CASES)} synthetic probes; model {MODEL}; no API requests. Use --live to run.")
+        print(f"{len(selected)} synthetic probes; model {MODEL}; no API requests. Use --live to run.")
         return 0
     from MantiClone.agent.login import UserStore, LoginError
     from MantiClone.ingest.load import connect
@@ -56,11 +59,11 @@ def main(argv=None):
                 return 2
             counts, total_tokens = Counter(), 0
             print(f"Agent 1: {MODEL}; synthetic text only; no model answers or ticket writes.")
-            for cid, question, manual, status, intent, docs in CASES:
+            for cid, question, manual, status, intent, docs in selected:
                 decision = classify_indexed(conn, question, user, manual_id=manual)
                 counts["classifier_attempts"] += int(decision.classifier_attempted)
                 total_tokens += (decision.prompt_tokens or 0) + (decision.completion_tokens or 0)
-                if decision.status == "failed" and decision.reason in ("classifier_unavailable", "local_preflight_failed"):
+                if decision.status == "failed" and decision.reason in ("classifier_unavailable", "local_preflight_failed", "local_postflight_failed"):
                     counts["blocked"] += 1
                     print(f"{cid}: BLOCKED | {decision.reason} | {decision.elapsed_s:.2f}s", flush=True)
                     print("Infrastructure/ledger failure: stopping remaining probes; not a quality verdict.", file=sys.stderr)
@@ -72,8 +75,8 @@ def main(argv=None):
                 if not ok:
                     print(f"  expected: {status} | {intent or '*'} | {','.join(docs) or '-'}", flush=True)
             n = counts['pass'] + counts['fail']
-            print(f"{counts['pass']}/{n} scored probes passed; {counts['blocked']} blocked; {len(CASES)-n-counts['blocked']} not run; {counts['classifier_attempts']} classifier attempts; {total_tokens} reported input+output tokens.")
-            return 0 if counts['pass'] == len(CASES) else 1
+            print(f"{counts['pass']}/{n} scored probes passed; {counts['blocked']} blocked; {len(selected)-n-counts['blocked']} not run; {counts['classifier_attempts']} classifier attempts; {total_tokens} reported input+output tokens.")
+            return 0 if counts['pass'] == len(selected) else 1
     except Exception as exc:
         print(f"Local probe failed: {type(exc).__name__}", file=sys.stderr)
         return 2

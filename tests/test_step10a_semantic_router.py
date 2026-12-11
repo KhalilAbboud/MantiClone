@@ -32,7 +32,8 @@ class Probe:
 def run(question="switch port count", *, user=USER, visible=CATALOG, call=None, **kwargs):
     probe = call or Probe()
     result = router.classify(question, user, catalog=lambda u: visible, call=probe,
-                             stop=kwargs.pop("stop", lambda q: None), **kwargs)
+                             stop=kwargs.pop("stop", lambda q: None),
+                             led_guard=kwargs.pop("led_guard", lambda q, scope: None), **kwargs)
     return result, probe
 
 

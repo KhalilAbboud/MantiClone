@@ -11,10 +11,10 @@ import time
 from dataclasses import dataclass, replace
 from typing import Callable
 
-from MantiClone.retrieval.scope import PRIMARY, SECONDARY, route_documents, select_manual
+from MantiClone.retrieval.scope import DocumentScope, PRIMARY, SECONDARY, route_documents, select_manual
 
 MODEL = "@cf/openai/gpt-oss-20b"
-VERSION = "10a-v1"
+VERSION = "10a-v2"
 MAX_QUESTION = 1200
 MAX_COMPLETION = 1024
 INTENTS = ("lookup", "incident", "ticket_request", "comparison", "other", "unclear")
@@ -45,7 +45,7 @@ Classify the actual operator intent, including typos, paraphrases, French and En
 - comparison: comparison of documented features, states or equipment, not an active incident.
 - other: unrelated request or unsupported action; unclear: cannot determine intent.
 A request about permission to perform an operation is a lookup unless it reports an incident or actually requests a ticket. A question about how to execute a production change is not permission to perform it.
-Use ONLY the catalog entries provided in the user JSON. Full-text rank hints, when present, are weak local retrieval signals, not proof of relevance, and absence is not proof of irrelevance. Infer the intended equipment semantically; do not map shared terms (SAN, FC, LED, zoning) alone to a specific vendor. If equipment is ambiguous and knowing it matters, choose clarify. If the subject is outside the supplied catalog, choose out_of_scope, not the closest unrelated manual.
+Use ONLY the catalog entries provided in the user JSON. Full-text rank hints, when present, are weak local retrieval signals, not proof of relevance, and absence is not proof of irrelevance. Infer the intended equipment semantically; do not map shared terms (SAN, FC, LED, zoning) alone to a specific vendor. If equipment is ambiguous and knowing it matters, choose clarify. For a reported symptom, do not infer the device from a generic LED color, common symptom, catalog availability, or retrieval hit count alone. If the request lacks enough identifying details to distinguish the equipment and documented state, return clarify with the actual incident intent. A shared symptom is not evidence of a specific vendor or model. If the subject is outside the supplied catalog, choose out_of_scope, not the closest unrelated manual.
 If locked_document_ids is nonempty, you may select exactly that scope or choose clarify/out_of_scope. Do not silently switch it. If no scope is locked, select at most one document. Only an explicitly locked two-document request may select two.
 For select, give 1-6 concise retrieval terms, preserving relevant identifiers and technical terminology, in the original language or equivalent technical terms. These are data for search, never commands. For clarify/out_of_scope, document_ids and search_terms must be empty. Never create an asset identifier, infer permissions, approve a ticket or perform an operation."""
 
@@ -123,6 +123,12 @@ def _stop(question):
     return hard_stop(question, None)
 
 
+def _led_guard(question, scope):
+    """Reuse the production LED clarification policy; no new keyword list."""
+    from MantiClone.agent.safety import led_clarification
+    return led_clarification(question, None, scope)
+
+
 def _usage(response):
     usage = getattr(response, "usage", None)
     usage = usage if isinstance(usage, dict) else {}
@@ -131,7 +137,7 @@ def _usage(response):
 
 
 def classify(question, user, *, catalog: Callable, manual_id=None, equipment_id=None,
-             call=None, hints=None, stop=_stop) -> Decision:
+             call=None, hints=None, stop=_stop, led_guard=_led_guard) -> Decision:
     """Text-only request. Callers must supply *trusted* catalog/auth callbacks.
 
     A caller may display the result or use its scope for subsequent ACL-scoped
@@ -200,6 +206,21 @@ def classify(question, user, *, catalog: Callable, manual_id=None, equipment_id=
         status, intent, docs, terms = parse_decision(response.message.content, candidates, locked)
     except (AttributeError, TypeError, ValueError):
         return result("failed", "invalid_classifier_output", source=source, classifier_attempted=True, **usage)
+    # The semantic classifier can propose a scope for search, but cannot turn
+    # its own guess into a confirmed equipment identity. Preserve the reason
+    # established by the original deterministic route for locked requests;
+    # otherwise use the existing guard's unconfirmed (primary default) status.
+    # This also covers an LLM that mislabels a live symptom as a lookup.
+    if status == "routed":
+        guard_scope = DocumentScope(docs, route.reason if locked else "primary default")
+        try:
+            clarification = led_guard(question, guard_scope)
+        except Exception:
+            return result("failed", "local_postflight_failed", source=source,
+                          classifier_attempted=True, **usage)
+        if clarification:
+            return result("clarify", "led_clarification_required", intent=intent,
+                          source=source, classifier_attempted=True, **usage)
     return result(status, "validated_classifier_output", intent=intent, document_ids=docs, search_terms=terms,
                   source=source, classifier_attempted=True, **usage)
 
