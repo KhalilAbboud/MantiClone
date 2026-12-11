@@ -149,10 +149,10 @@ def test_tab_order_and_opt_in_without_running_app(monkeypatch):
     compiled = compile(ast.Module(body=stmts, type_ignores=[]), 'app-tabs', 'exec')
     for san, mlflow, group, addr, expected in [
         ('0', '0', 'maintenance', '127.0.0.1', ['Chat', 'Tickets']),
-        ('1', '0', 'maintenance', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning SAN']),
+        ('1', '0', 'maintenance', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning']),
         ('0', '1', 'maintenance', '127.0.0.1', ['Chat', 'Tickets', 'MLflow']),
-        ('1', '1', 'maintenance', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning SAN', 'MLflow']),
-        ('1', '1', 'visiteur', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning SAN']),
+        ('1', '1', 'maintenance', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning', 'MLflow']),
+        ('1', '1', 'visiteur', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning']),
         ('0', '1', 'maintenance', '0.0.0.0', ['Chat', 'Tickets']),
     ]:
         monkeypatch.setenv('MAINTIDOC_SAN_QLORA_DEMO', san)

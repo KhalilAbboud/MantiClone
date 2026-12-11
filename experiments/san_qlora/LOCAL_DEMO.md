@@ -1,5 +1,7 @@
 # Local SAN fine-tuning demonstration
 
+> Historical V1 import instructions. The current V1/V2 playground setup and access controls are documented in `STEP_9F_PLAYGROUND.md` at the repository root.
+
 This optional research tab is separate from the production RAG, agent, MCP and ticket flow. It does not call Groq. It is disabled by default and requires the authenticated user to have access to all indexed elements of SAN-MAN-001 revision 1.1 with the exact source hash used during training. No DB schema changes or reindexing are required.
 
 ## 1. Export on Kaggle

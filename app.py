@@ -122,7 +122,7 @@ san_demo_enabled = os.environ.get("MAINTIDOC_SAN_QLORA_DEMO") == "1"
 mlflow_demo_enabled = (os.environ.get("MAINTIDOC_MLFLOW_UI") == "1"
                        and st.get_option("server.address") in ("127.0.0.1", "localhost")
                        and "maintenance" in user.get("groups", []))
-tabs = st.tabs(["Chat", "Tickets"] + (["Fine-tuning SAN"] if san_demo_enabled else [])
+tabs = st.tabs(["Chat", "Tickets"] + (["Fine-tuning"] if san_demo_enabled else [])
                + (["MLflow"] if mlflow_demo_enabled else []))
 chat_tab, tickets_tab = tabs[:2]
 
@@ -343,11 +343,11 @@ with tickets_tab:
 if san_demo_enabled:
     with tabs[2]:
         try:
-            from experiments.san_qlora.demo import render as render_san_demo
+            from experiments.san_qlora.playground import render as render_finetuning
         except ModuleNotFoundError:
-            st.info("Module de démonstration SAN non installé.")
+            st.info("Laboratoire fine-tuning non installé.")
         else:
-            render_san_demo(user, connect)
+            render_finetuning(user, connect)
 
 
 if mlflow_demo_enabled:
