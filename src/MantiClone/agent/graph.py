@@ -19,7 +19,7 @@ from MantiClone.generation.synthesize import OutputTruncated, PromptTooLong, Syn
 from MantiClone.retrieval.evidence import Evidence
 from MantiClone.retrieval.planning import evidence_key, merge_results, merge_repair_results, plan_queries, prioritize_facet_hits
 from MantiClone.retrieval.profile import complex_answer_enabled, complex_question
-from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents, select_manual
+from MantiClone.retrieval.scope import DocumentScope, equipment_documents, route_documents, select_manual, is_uploaded_id
 from MantiClone.retrieval.visual_match import VisualMatch
 
 from .guard import filter_evidence, filter_observations, filter_tickets
@@ -238,6 +238,12 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         update = {"trace": ["gate"], "triage": decision}
         if decision is not None:
             return update
+        if is_uploaded_id(state.get("manual_id")) and state.get("image"):
+            update["triage"] = {"kind": "clarify", "question": (
+                "Ask a text-only question about the selected uploaded PDF." if english(state) else
+                "Posez une question textuelle sur le PDF importe, sans photo."),
+                "uncertainty": "Uploaded PDFs are indexed as text only."}
+            return update
         obs, notes = filter_observations(dict(raw))
         router = deps.document_router or route_documents
         route = select_manual(router(state["question"], state.get("equipment_id"), obs), state.get("manual_id"))
@@ -252,12 +258,15 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
                                                     "Les indications d'équipement sont contradictoires.")}
                 return update
         if deps.semantic_classifier is not None:
-            if semantic_text_request(state):
+            if is_uploaded_id(state.get("manual_id")):
+                update.update(semantic_status="not_applicable", semantic_reason="uploaded_manual")
+            elif semantic_text_request(state):
                 # The semantic node uses the current ACL catalog and the existing LED
                 # guard. The hard stop and explicit conflicts above always win.
                 update.update(document_ids=list(route.document_ids), document_route=route.reason)
                 return update
-            update.update(semantic_status="not_applicable", semantic_reason="photo_or_observations")
+            else:
+                update.update(semantic_status="not_applicable", semantic_reason="photo_or_observations")
         update["triage"] = led_clarification(state["question"], obs, route, has_image=bool(state.get("image")), english=english(state))
         return update
 
@@ -356,6 +365,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def enrich_mcp(state: AgentState):
         base = {"trace": ["enrich_mcp"]}
+        if any(is_uploaded_id(d) for d in state.get("document_ids") or []):
+            return {**base, "equipment_id": None, "tickets": []}
         if not deps.fetch_tickets or len(state.get("document_ids") or []) > 1:
             return base
         eq_id = resolve_asset(state["question"], state.get("equipment_id"))
@@ -572,6 +583,9 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
 
     def respond(state: AgentState):
         draft = state["draft"]
+        if any(is_uploaded_id(d) for d in state.get("document_ids") or []):
+            return {"trace": ["respond"], "equipment_id": None,
+                    "final": draft.model_copy(update={"proposed_ticket": None})}
         cloud_reference = state.get("cloud_photo_reference", False)
         if ((state.get("visual_match") or {}).get("method") == "clip" or cloud_reference) and draft.status in ("answered", "partial"):
             # A successful fact check of reference text does not verify the photo.
@@ -635,7 +649,8 @@ def build_graph(deps: Deps, cfg: AgentConfig = AgentConfig()):
         stop = {"escalate": "escalate", "clarify": "clarify"}.get((state["triage"] or {}).get("kind"))
         if stop:
             return stop
-        if deps.semantic_classifier is not None and semantic_text_request(state):
+        if (deps.semantic_classifier is not None and semantic_text_request(state)
+                and not is_uploaded_id(state.get("manual_id"))):
             return "semantic_route"
         return "retrieve"
 

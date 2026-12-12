@@ -10,7 +10,7 @@ from MantiClone.generation.schema import ProposedTicket
 from MantiClone.ingest.load import connect
 from MantiClone.mcp_server.auth import content_hash, mint_auth_token, secret_from_env
 from MantiClone.mcp_server import tickets as ticket_service
-from MantiClone.retrieval.scope import PRIMARY, SECONDARY, equipment_documents
+from MantiClone.retrieval.scope import PRIMARY, SECONDARY, equipment_documents, is_uploaded_id
 
 from .graph import run_agent
 from .mcp_client import approve_and_create_ticket, proposal_is_safe
@@ -88,11 +88,14 @@ def list_manuals(conn, groups: list[str]) -> dict[str, str]:
         return {}
     rows = conn.execute(
         "SELECT DISTINCT d.document_id, d.title FROM documents d "
-        "WHERE d.document_id = ANY(%s) AND EXISTS (SELECT 1 FROM elements e "
+        "WHERE (d.document_id = ANY(%s) OR (d.equipment_type='uploaded_pdf' AND d.document_id ~ '^PDF-[A-F0-9]{24}$')) "
+        "AND EXISTS (SELECT 1 FROM elements e "
         "WHERE e.document_id=d.document_id AND e.revision=d.revision AND e.acl_groups && %s::text[]) "
         "ORDER BY d.document_id, d.title", ([PRIMARY, SECONDARY], list(groups))).fetchall()
     by_id = dict(rows)
-    return {doc: by_id[doc] for doc in (PRIMARY, SECONDARY) if doc in by_id}
+    ordered = {doc: by_id[doc] for doc in (PRIMARY, SECONDARY) if doc in by_id}
+    ordered.update({doc: by_id[doc] for doc in sorted(by_id) if is_uploaded_id(doc)})
+    return ordered
 
 
 def manual_catalog(user: dict) -> dict[str, str]:
@@ -178,6 +181,8 @@ def draft_for(result: dict, user: dict | None = None):
     if user is not None and not may_create_ticket(user):
         return None
     docs = set(out.get("document_ids") or ()) | {c.document_id for c in final.citations}
+    if docs - {PRIMARY, SECONDARY}:
+        return None
     target = equipment_documents(eq)
     if final.status != "answered" or not final.citations or not eq or len(docs) != 1 or (target and not docs.issubset(target)):
         return None

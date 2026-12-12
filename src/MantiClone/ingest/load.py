@@ -33,11 +33,20 @@ def embedding_input(e: Element) -> str:
     return "passage: " + passage_text(e)
 
 
-def default_embedder():
-    from sentence_transformers import SentenceTransformer
+from .embedding_cache import LazyEmbedder
 
-    model = SentenceTransformer(EMBED_MODEL, device="cpu")
-    return lambda texts: model.encode(texts, normalize_embeddings=True, batch_size=8, show_progress_bar=False)
+
+def _new_embedding_model():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(EMBED_MODEL, device="cpu")
+
+
+_EMBEDDER = LazyEmbedder(_new_embedding_model)
+
+
+def default_embedder():
+    """Lazy process-wide CPU model. Auth/safety stops never need to load it."""
+    return _EMBEDDER
 
 
 def load_pdf(conn: psycopg.Connection, pdf: str | Path, embed=None, fig_dir="data/processed/figures") -> str:

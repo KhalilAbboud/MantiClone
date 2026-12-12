@@ -24,7 +24,8 @@ except ModuleNotFoundError as exc:
     run_cloudflare_request = None
 from MantiClone.agent.safe_markdown import render_answer
 from MantiClone.agent.timing import totals
-from MantiClone.retrieval.scope import PRIMARY
+from MantiClone.retrieval.scope import PRIMARY, is_uploaded_id
+from MantiClone.agent.document_admin import may_manage_documents, render_documents
 from MantiClone.ingest.load import connect
 from pydantic import ValidationError
 
@@ -87,8 +88,10 @@ san_demo_enabled = os.environ.get("MAINTIDOC_SAN_QLORA_DEMO") == "1"
 mlflow_demo_enabled = (os.environ.get("MAINTIDOC_MLFLOW_UI") == "1"
                        and st.get_option("server.address") in ("127.0.0.1", "localhost")
                        and "maintenance" in user.get("groups", []))
+documents_enabled = may_manage_documents(user)
 tabs = st.tabs(["Chat", "Tickets"] + (["Fine-tuning"] if san_demo_enabled else [])
-               + (["MLflow"] if mlflow_demo_enabled else []))
+               + (["MLflow"] if mlflow_demo_enabled else [])
+               + (["Documents"] if documents_enabled else []))
 chat_tab, tickets_tab = tabs[:2]
 
 with chat_tab:
@@ -116,6 +119,9 @@ with chat_tab:
         upload = st.file_uploader("Photo du panneau (facultatif)", type=["png", "jpg", "jpeg"])
         demo = st.selectbox("ou photo de démonstration (SAN)", list(DEMO_PHOTOS))
         go = st.form_submit_button("Lancer", disabled=not catalog_ok)
+    if go and is_uploaded_id(manual_id) and (upload is not None or DEMO_PHOTOS.get(demo)):
+        st.warning("Les PDF importes sont indexes en texte uniquement. Retirez la photo.")
+        go = False
     if go and catalog_ok and question.strip() and (manual_id is None or manual_id in manuals):
         image = upload.getvalue() if upload else demo_photo(demo)
         clear_ticket_state()
@@ -303,10 +309,15 @@ if san_demo_enabled:
 
 
 if mlflow_demo_enabled:
-    with tabs[-1]:
+    with tabs[2 + int(san_demo_enabled)]:
         try:
             from eval.mlflow_ui import render as render_mlflow
         except ModuleNotFoundError:
             st.info("Module MLflow local non installé.")
         else:
             render_mlflow(user, st.get_option("server.address"))
+
+
+if documents_enabled:
+    with tabs[-1]:
+        render_documents(st, user, audit)

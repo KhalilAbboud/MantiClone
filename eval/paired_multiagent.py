@@ -243,6 +243,7 @@ def run_live(args, cases):
             graphs = {}
             start = time.monotonic()
             embed = runtime.default_embedder()
+            embed.warmup()  # keep historical benchmark timing semantics
             embed_seconds = time.monotonic()-start
             from dataclasses import replace
             def paced_graph(deps, cfg):

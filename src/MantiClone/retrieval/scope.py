@@ -10,6 +10,11 @@ import unicodedata
 PRIMARY = "BROCADEG620"
 SECONDARY = "SAN-MAN-001"
 
+
+def is_uploaded_id(value):
+    """Generated IDs only; explicit selection does not grant SQL access."""
+    return isinstance(value, str) and re.fullmatch(r"PDF-[A-F0-9]{24}", value) is not None
+
 # Explicit model/document names; bare 'SAN', 'FC', 'zoning' and 'LED' are shared terms.
 ALIASES = {
     PRIMARY: re.compile(r"\b(?:brocade[\s_-]*g[\s_-]*620|g[\s_-]*620|brocade|53-1003990-07)\b", re.I),
@@ -88,7 +93,7 @@ def select_manual(route: DocumentScope, manual_id: str | None) -> DocumentScope:
         return route
     if route.conflict:
         return route
-    if manual_id not in (PRIMARY, SECONDARY):
+    if manual_id not in (PRIMARY, SECONDARY) and not is_uploaded_id(manual_id):
         return DocumentScope((), "unknown selected manual", True)
     if route.reason != "primary default" and route.document_ids != (manual_id,):
         return DocumentScope((), "conflicting selected manual", True)
