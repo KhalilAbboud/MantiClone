@@ -77,7 +77,7 @@ def _parse(content: str, kind="synthesis") -> str:
 
 
 def provider_label(budget):
-    return {"nvidia": "NVIDIA", "cloudflare": "Cloudflare", "gemini": "Gemini", "gemma": "Gemma", "zai": "Z.ai", "openrouter": "OpenRouter"}.get(budget.get("backend"), "Groq")
+    return {"cloudflare": "Cloudflare"}.get(budget.get("backend"), "Groq")
 
 
 def render(trace: dict) -> str:
@@ -205,7 +205,7 @@ def main(argv=None):
 
     ap = argparse.ArgumentParser()
     ap.add_argument("question")
-    ap.add_argument("--backend", default="ollama", choices=["ollama", "groq", "cloudflare", "nvidia", "gemini", "gemma", "zai", "openrouter"])
+    ap.add_argument("--backend", default="ollama", choices=["ollama", "groq", "cloudflare"])
     ap.add_argument("--equipment")
     ap.add_argument("--image", type=Path, help="Local photo or diagram")
     ap.add_argument("--allow-cloud-images", action="store_true", help="Explicitly authorize selected provider vision for this trace")
@@ -239,140 +239,6 @@ def main(argv=None):
             raise SystemExit(2) from None
         except Exception as exc:
             print("CLOUDFLARE ERROR: " + type(exc).__name__)
-            raise SystemExit(1) from None
-        return
-    if a.backend == "nvidia":
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from nvidia_provider import backend as nv
-        from nvidia_provider.quota import NvidiaQuota
-        try:
-            with NvidiaQuota() as quota, connect() as conn:
-                settings = nv.NvidiaSettings.from_env()
-                client, _ = nv.make_client(settings)
-                tap = Tap(quota.wrap(client))
-                graph, prompt, _ = nv.build_agent(conn, judge=a.judge, mcp=not a.no_mcp,
-                    cloud_vision=a.allow_cloud_images, settings=settings, client=tap,
-                    adaptive_retrieval=False if a.single_retrieval else None)
-                trace = run_trace(graph, tap, a.question, a.equipment,
-                                  image=a.image.read_bytes() if a.image else None, manual_id=a.manual)
-                trace.update(prompt=prompt["version"], judge_enabled=a.judge)
-                print(render(trace))
-                if quota.stop_reason:
-                    print("NVIDIA STOP: " + quota.stop_reason)
-        except nv.NvidiaConfigError as exc:
-            print("NVIDIA CONFIG: " + str(exc))
-            raise SystemExit(2) from None
-        except Exception as exc:
-            print("NVIDIA ERROR: " + type(exc).__name__)
-            raise SystemExit(1) from None
-        return
-    if a.backend == "gemini":
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from gemini_provider import backend as gm
-        from gemini_provider.quota import GeminiQuota
-        try:
-            with GeminiQuota() as quota, connect() as conn:
-                settings = gm.GeminiSettings.from_env()
-                client, _ = gm.make_client(settings)
-                tap = Tap(quota.wrap(client))
-                graph, prompt, _ = gm.build_agent(conn, judge=a.judge, mcp=not a.no_mcp,
-                    cloud_vision=a.allow_cloud_images, settings=settings, client=tap, clock=quota.processing_clock,
-                    adaptive_retrieval=False if a.single_retrieval else None)
-                trace = run_trace(graph, tap, a.question, a.equipment,
-                                  image=a.image.read_bytes() if a.image else None, manual_id=a.manual)
-                trace.update(prompt=prompt["version"], judge_enabled=a.judge)
-                print(render(trace))
-                if quota.stop_reason:
-                    print("GEMINI STOP: " + quota.stop_reason)
-        except gm.GeminiConfigError as exc:
-            print("GEMINI CONFIG: " + str(exc))
-            raise SystemExit(2) from None
-        except Exception as exc:
-            print("GEMINI ERROR: " + type(exc).__name__)
-            raise SystemExit(1) from None
-        return
-    if a.backend == "gemma":
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from gemma_provider import backend as gm
-        from gemma_provider.quota import GemmaQuota
-        try:
-            with GemmaQuota() as quota, connect() as conn:
-                settings = gm.GemmaSettings.from_env()
-                client, _ = gm.make_client(settings)
-                tap = Tap(quota.wrap(client))
-                graph, prompt, _ = gm.build_agent(conn, judge=a.judge, mcp=not a.no_mcp,
-                    cloud_vision=a.allow_cloud_images, settings=settings, client=tap, clock=quota.processing_clock,
-                    adaptive_retrieval=False if a.single_retrieval else None)
-                trace = run_trace(graph, tap, a.question, a.equipment,
-                                  image=a.image.read_bytes() if a.image else None, manual_id=a.manual)
-                trace.update(prompt=prompt["version"], judge_enabled=a.judge)
-                print(render(trace))
-                if quota.stop_reason:
-                    print("GEMMA STOP: " + quota.stop_reason)
-        except gm.GemmaConfigError as exc:
-            print("GEMMA CONFIG: " + str(exc))
-            raise SystemExit(2) from None
-        except Exception as exc:
-            print("GEMMA ERROR: " + type(exc).__name__)
-            raise SystemExit(1) from None
-        return
-    if a.backend == "zai":
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from zai_provider import backend as za
-        from zai_provider.quota import ZaiQuota
-        quota = None
-        try:
-            with ZaiQuota() as quota, connect() as conn:
-                settings = za.ZaiSettings.from_env()
-                client, _ = za.make_client(settings)
-                tap = Tap(quota.wrap(client))
-                graph, prompt, _ = za.build_agent(conn, judge=a.judge, mcp=not a.no_mcp,
-                    cloud_vision=a.allow_cloud_images, settings=settings, client=tap, clock=quota.processing_clock,
-                    adaptive_retrieval=False if a.single_retrieval else None)
-                trace = run_trace(graph, tap, a.question, a.equipment,
-                                  image=a.image.read_bytes() if a.image else None, manual_id=a.manual)
-                trace.update(prompt=prompt["version"], judge_enabled=a.judge)
-                print(render(trace))
-                if quota.stop_reason:
-                    print("ZAI STOP: " + quota.stop_reason)
-                    raise SystemExit(1)
-        except za.ZaiConfigError as exc:
-            print("ZAI CONFIG: " + str(exc))
-            raise SystemExit(2) from None
-        except Exception as exc:
-            print("ZAI ERROR: " + (getattr(quota, "stop_reason", None) or type(exc).__name__))
-            raise SystemExit(1) from None
-        return
-    if a.backend == "openrouter":
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from openrouter_provider import backend as op
-        from openrouter_provider.quota import OpenRouterQuota
-        quota = None
-        try:
-            with OpenRouterQuota() as quota, connect() as conn:
-                settings = op.OpenRouterSettings.from_env()
-                client, _ = op.make_client(settings)
-                tap = Tap(quota.wrap(client))
-                graph, prompt, _ = op.build_agent(conn, judge=a.judge, mcp=not a.no_mcp,
-                    cloud_vision=a.allow_cloud_images, settings=settings, client=tap, clock=quota.processing_clock,
-                    adaptive_retrieval=False if a.single_retrieval else None)
-                trace = run_trace(graph, tap, a.question, a.equipment,
-                                  image=a.image.read_bytes() if a.image else None, manual_id=a.manual)
-                trace.update(prompt=prompt["version"], judge_enabled=a.judge)
-                print(render(trace))
-                if quota.stop_reason:
-                    print("OPENROUTER STOP: " + quota.stop_reason)
-                    raise SystemExit(1)
-        except op.OpenRouterConfigError as exc:
-            print("OPENROUTER CONFIG: " + str(exc))
-            raise SystemExit(2) from None
-        except Exception as exc:
-            print("OPENROUTER ERROR: " + (getattr(quota, "stop_reason", None) or type(exc).__name__))
             raise SystemExit(1) from None
         return
     taps = []

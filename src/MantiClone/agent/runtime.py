@@ -52,6 +52,8 @@ class ConfigError(EnvironmentError):
 
 
 def make_client(backend: str = "ollama"):
+    if backend not in ("ollama", "groq"):
+        raise ConfigError("Backend inconnu ou retire.")
     load_dotenv()
     if backend == "groq":
         try:

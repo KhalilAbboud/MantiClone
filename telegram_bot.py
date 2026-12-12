@@ -36,27 +36,25 @@ MANUAL_BUTTONS = {
 }
 MANUAL_NAMES = {manual: label for label, manual in MANUAL_BUTTONS.items()}
 BACKEND_NAMES = {
-    "ollama": "Ollama", "groq": "Groq", "cloudflare": "Cloudflare", "multiagent": "Multi-agent (CF + Groq)",
-    "nvidia": "NVIDIA", "gemini": "Gemini", "gemma": "Gemma / Flash Lite",
-    "zai": "Z.ai", "openrouter": "OpenRouter",
+    'ollama': 'Ollama',
+    'groq': 'Groq',
+    'cloudflare': 'Cloudflare',
+    'multiagent': 'Multi-agent (CF + Groq)',
 }
 BACKEND_BUTTONS = {f"Backend : {label}": name for name, label in BACKEND_NAMES.items()}
+RETIRED_BACKEND_BUTTONS = {'Backend : NVIDIA': 'nvidia', 'Backend : Gemini': 'gemini', 'Backend : Gemma / Flash Lite': 'gemma', 'Backend : Z.ai': 'zai', 'Backend : OpenRouter': 'openrouter'}
 BACKEND_MENU = "Changer de backend"
 BACK_TO_MANUALS = "Retour aux manuels"
 # Same entry points as Streamlit; each provider retains its own configuration,
 # model restrictions, quota ledger, audit and vision policy.
 BACKEND_MODULES = {
-    "cloudflare": "providers.cloudflare_backend", "nvidia": "nvidia_provider.backend",
-    "gemini": "gemini_provider.backend", "gemma": "gemma_provider.backend",
-    "zai": "zai_provider.backend", "openrouter": "openrouter_provider.backend",
+    'cloudflare': 'providers.cloudflare_backend',
 }
 BACKEND_KEYS = {
-    "ollama": (), "groq": ("GROQ_API_KEY",),
-    "multiagent": ("GROQ_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"),
-    "cloudflare": ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"),
-    "nvidia": ("NVIDIA_API_KEY",), "gemini": ("GEMINI_API_KEY",),
-    "gemma": ("GEMINI_API_KEY",), "zai": ("ZAI_API_KEY",),
-    "openrouter": ("OPENROUTER_API_KEY",),
+    'ollama': (),
+    'groq': ('GROQ_API_KEY',),
+    'cloudflare': ('CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'),
+    'multiagent': ('GROQ_API_KEY', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'),
 }
 CLOUD_NOTICE = ("Le mode multi-agent utilise Cloudflare pour le routage texte et Groq pour la réponse et la vérification. "
                 "Les backends cloud envoient les questions et extraits autorisés au fournisseur sélectionné, "
@@ -455,7 +453,7 @@ def exception_code(exc: Exception) -> str:
     if type(status) is int and status in {400, 401, 403, 404, 413, 429, 500, 502, 503, 504}:
         return f"provider_http_{status}"
     name = type(exc).__name__
-    if name in {"ConfigError", "CloudflareConfigError", "NvidiaConfigError", "GeminiConfigError", "GemmaConfigError", "ZaiConfigError", "OpenRouterConfigError", "BotConfigError", "OperationalError", "InterfaceError", "APIConnectionError", "APITimeoutError", "TimeoutError", "ConnectionError", "RateLimitError", "AuthenticationError", "PermissionError"}:
+    if name in {"ConfigError", "CloudflareConfigError", "BotConfigError", "OperationalError", "InterfaceError", "APIConnectionError", "APITimeoutError", "TimeoutError", "ConnectionError", "RateLimitError", "AuthenticationError", "PermissionError"}:
         return name
     return "unexpected_exception"
 
@@ -614,6 +612,9 @@ class Bot:
         if not has_image and label == BACK_TO_MANUALS:
             self.clear_ticket(uid)
             self.show_manual(uid)
+            return
+        if not has_image and label in RETIRED_BACKEND_BUTTONS:
+            self.select_backend(uid, RETIRED_BACKEND_BUTTONS[label])
             return
         if not has_image and label in BACKEND_BUTTONS:
             self.select_backend(uid, BACKEND_BUTTONS[label])

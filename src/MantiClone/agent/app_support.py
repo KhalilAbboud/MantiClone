@@ -47,6 +47,9 @@ def run_request(question: str, user: dict, audit, *, image: bytes | None = None,
                 manual_id: str | None = None) -> dict:
     """Runs the whole graph for an authenticated user and writes the audit record. Returns what the page shows."""
     # Preserve the local laptop path; verify Groq answers by default.
+    if backend not in ("ollama", "groq", "multiagent"):
+        from .runtime import ConfigError
+        raise ConfigError("Backend inconnu ou retire.")
     multiagent = backend == "multiagent"
     if multiagent:
         import os

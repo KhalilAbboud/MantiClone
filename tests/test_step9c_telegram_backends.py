@@ -21,7 +21,7 @@ def labels(api):
 def env():
     result = {"out": {"final": NS(status="answered", answer="Grounded answer", citations=[
         NS(document_id="SAN-MAN-001", page=5, element_id="AL-01")], uncertainties=[], clarification_question=None)}}
-    runners = {name: Mock(return_value=result) for name in ("ollama", "groq", "cloudflare", "nvidia")}
+    runners = {name: Mock(return_value=result) for name in ("ollama", "groq", "cloudflare", "multiagent")}
     api, audit = Mock(), Mock()
     users = {"tech": ["maintenance"], "guest": ["visiteur"]}
     bot = tg.Bot(api, {123: "tech", 456: "guest", 789: "tech"}, lambda: users,
@@ -44,12 +44,12 @@ def test_menu_entry_and_default(env):
 @pytest.mark.parametrize("opener", ["/backend", tg.BACKEND_MENU])
 def test_backend_keyboard_configured_only(env, opener):
     env.bot.handle(message(opener))
-    assert labels(env.api) == ["Backend : Ollama", "✓ Backend : Groq", "Backend : Cloudflare", "Backend : NVIDIA", tg.BACK_TO_MANUALS]
+    assert labels(env.api) == ["Backend : Ollama", "✓ Backend : Groq", "Backend : Cloudflare", "Backend : Multi-agent (CF + Groq)", tg.BACK_TO_MANUALS]
     assert "photos si sa vision cloud est activée" in env.api.send.call_args.args[1]
     no_requests(env)
 
 
-@pytest.mark.parametrize("backend", ["ollama", "groq", "cloudflare", "nvidia"])
+@pytest.mark.parametrize("backend", ["ollama", "groq", "cloudflare", "multiagent"])
 def test_select_and_dispatch(env, backend):
     env.bot.handle(message("SAN-MAN-001"))
     env.bot.handle(message("Backend : " + tg.BACKEND_NAMES[backend]))
@@ -83,11 +83,11 @@ def test_manual_and_backend_independent(env):
 
 def test_users_isolated_even_same_account(env):
     env.bot.handle(message("/backend cloudflare", 123))
-    env.bot.handle(message("/backend nvidia", 456))
+    env.bot.handle(message("/backend multiagent", 456))
     env.bot.handle(message("Question?", 789))
     assert env.runners["groq"].call_args.args[1]["id"] == "tech"
     env.bot.handle(message("Question?", 456))
-    assert env.runners["nvidia"].call_args.args[1]["groups"] == ["visiteur"]
+    assert env.runners["multiagent"].call_args.args[1]["groups"] == ["visiteur"]
     env.bot.handle(message("Question?", 123))
     assert env.runners["cloudflare"].call_args.args[1]["groups"] == ["maintenance"]
 
@@ -165,7 +165,7 @@ def test_failed_provider_no_fallback_and_safe_console(env, capsys):
     console = capsys.readouterr().out
     assert "backend=cloudflare" in console and "SECRET_KEY_123" not in console
     assert env.bot.active_backend(123) == "cloudflare"
-    for name in ("groq", "ollama", "nvidia"):
+    for name in ("groq", "ollama", "multiagent"):
         env.runners[name].assert_not_called()
 
 
@@ -230,7 +230,7 @@ def test_invalid_allowlist(value):
 
 def test_optional_import_failure_omitted_and_redacted(capsys):
     base = Mock()
-    runners = tg.configured_runners(base, env={"GROQ_API_KEY": "a", "NVIDIA_API_KEY": "b"}, importer=Mock(side_effect=RuntimeError("secret")))
+    runners = tg.configured_runners(base, env={"GROQ_API_KEY": "a", "CLOUDFLARE_API_TOKEN": "b", "CLOUDFLARE_ACCOUNT_ID": "c"}, importer=Mock(side_effect=RuntimeError("secret")))
     assert runners == {"ollama": base, "groq": base}
     assert "secret" not in capsys.readouterr().out
 
@@ -247,3 +247,21 @@ def test_dispatch_rejects_unconfigured():
     with pytest.raises(tg.BotConfigError):
         run("Q", {}, None, backend="unavailable")
     base.assert_not_called()
+
+
+def test_all_retained_backends_with_multiagent_enabled():
+    base, cf = Mock(), Mock()
+    env = {"MAINTIDOC_MULTIAGENT": "1", "GROQ_API_KEY": "a",
+           "CLOUDFLARE_API_TOKEN": "b", "CLOUDFLARE_ACCOUNT_ID": "c"}
+    runners = tg.configured_runners(base, env=env, importer=Mock(return_value=NS(run_request=cf)))
+    assert set(runners) == {"ollama", "groq", "cloudflare", "multiagent"}
+    assert runners["multiagent"] is base and runners["cloudflare"] is cf
+
+
+@pytest.mark.parametrize("text", ["/backend nvidia", "Backend : NVIDIA", "Backend : Gemini",
+    "Backend : Gemma / Flash Lite", "Backend : Z.ai", "Backend : OpenRouter"])
+def test_retired_keyboard_labels_never_dispatch(env, text):
+    env.bot.handle(message(text))
+    assert "indisponible" in env.api.send.call_args.args[1]
+    assert env.bot.active_backend(123) == "groq"
+    no_requests(env)
