@@ -177,7 +177,7 @@ def test_compare_shared_san_and_independent_requests(v2):
 
 
 def test_app_patch_idempotent_and_fail_closed():
-    import install_step9f_playground as installer
+    from _installer_fixtures import step9f_playground as installer
     # Syntax-valid skeleton with the exact upstream anchors.
     text='''if True:\n    labels = ["Fine-tuning SAN"] if san_demo_enabled else []\n    if True:\n        try:\n'''+installer.OLD+'\n'
     updated=installer.patch(text)
@@ -186,7 +186,7 @@ def test_app_patch_idempotent_and_fail_closed():
 
 
 def test_tab_expectations_only_label_changes():
-    from install_step9f_playground import patch_tab_test
+    from _installer_fixtures.step9f_playground import patch_tab_test
     text="a = ['Chat', 'Tickets', 'Fine-tuning SAN']\nb = ['Fine-tuning SAN', 'MLflow']\nc = ['Fine-tuning SAN']\n"
     updated=patch_tab_test(text)
     assert updated==text.replace("'Fine-tuning SAN'","'Fine-tuning'")

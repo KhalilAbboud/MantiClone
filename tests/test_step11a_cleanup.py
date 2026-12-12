@@ -7,9 +7,7 @@ import zipfile
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import install_step11a as c
-
-
+from _installer_fixtures import step11a as c
 @pytest.fixture
 def legacy(tmp_path):
     def put(rel, text):

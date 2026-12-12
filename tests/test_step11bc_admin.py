@@ -8,8 +8,7 @@ import pymupdf
 import pytest
 from MantiClone.agent import document_admin as adm
 from MantiClone.ingest.embedding_cache import LazyEmbedder
-import install_step11bc as installer
-
+from _installer_fixtures import step11bc as installer
 ADMIN = {"id": "admin", "groups": ["admin", "maintenance"]}
 TECH = {"id": "tech-1", "groups": ["maintenance"]}
 STORE = NS(list_users=lambda: {"admin": ["admin", "maintenance"], "tech-1": ["maintenance"]})

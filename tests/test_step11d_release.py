@@ -8,7 +8,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import install_step11d as installer
+from _installer_fixtures import step11d as installer
 from scripts import check_release as check
 
 OLD = '''def test_tab_order_and_opt_in_without_running_app(monkeypatch):
@@ -66,9 +66,10 @@ def test_install_plan_backup_and_idempotence(sample):
     changes = installer.plan(sample)
     assert set(changes) == {installer.TEST}
     assert (sample / installer.TEST).read_text() == OLD
+    original_bytes = (sample / installer.TEST).read_bytes()
     installer.apply(sample, changes)
     with zipfile.ZipFile(sample / installer.BACKUP) as z:
-        assert z.read(installer.TEST).decode() == OLD
+        assert z.read(installer.TEST) == original_bytes
         assert z.testzip() is None
     assert installer.plan(sample) == {}
 

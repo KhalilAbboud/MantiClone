@@ -4,8 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock
 import zipfile
 import pytest
-import install_multiagent_layout as installer
-
+from _installer_fixtures import multiagent_layout as installer
 ROOT = Path(__file__).resolve().parents[1]
 MANUALS = {'BROCADEG620': 'Brocade.pdf', 'SAN-MAN-001': 'SAN.pdf', 'PDF-' + 'A'*24: 'Uploaded.pdf'}
 

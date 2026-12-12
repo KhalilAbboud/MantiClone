@@ -7,3 +7,5 @@ __pycache__/
 .pytest_cache
 models/
 review_dump/
+/.coverage
+/cov.txt
