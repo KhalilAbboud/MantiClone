@@ -1,40 +1,97 @@
+# Local deployment. Keep the original project name and named volumes.
+# Only explicitly selected application variables enter the container.
+x-maintidoc-env: &maintidoc-env
+  DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://manticlone:${POSTGRES_PASSWORD}@db:5432/manticlone}
+  OLLAMA_HOST: ${DOCKER_OLLAMA_HOST:-http://host.docker.internal:11434}
+  VLM_MODEL: ${VLM_MODEL:-qwen3-vl:4b-instruct}
+  MCP_SECRET: ${MCP_SECRET:?Set MCP_SECRET in the existing .env}
+  USERS_FILE: /app/data/users.json
+  AUDIT_LOG: /app/data/audit.jsonl
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+  GROQ_JUDGE_MODEL: ${GROQ_JUDGE_MODEL:-${GROQ_MODEL:-openai/gpt-oss-120b}}
+  GROQ_REASONING: ${GROQ_REASONING:-low}
+  GROQ_PROMPT_TOKENS: ${GROQ_PROMPT_TOKENS:-3500}
+  GROQ_MAX_TOKENS: ${GROQ_MAX_TOKENS:-2000}
+  GROQ_REQUEST_TOKENS: ${GROQ_REQUEST_TOKENS:-6000}
+  CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+  CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+  CLOUDFLARE_MODEL: ${CLOUDFLARE_MODEL:-@cf/openai/gpt-oss-120b}
+  CLOUDFLARE_JUDGE_MODEL: ${CLOUDFLARE_JUDGE_MODEL:-@cf/qwen/qwen3.8-27b}
+  CLOUDFLARE_QWEN_REASONING: ${CLOUDFLARE_QWEN_REASONING:-low}
+  CLOUDFLARE_PROMPT_TOKENS: ${CLOUDFLARE_PROMPT_TOKENS:-3500}
+  CLOUDFLARE_MAX_TOKENS: ${CLOUDFLARE_MAX_TOKENS:-2000}
+  CLOUDFLARE_REQUEST_TOKENS: ${CLOUDFLARE_REQUEST_TOKENS:-6000}
+  ANSWER_PROMPT: ${ANSWER_PROMPT:-v4}
+  JUDGE_PROMPT: ${JUDGE_PROMPT:-v3}
+  MAINTIDOC_MULTIAGENT: ${MAINTIDOC_MULTIAGENT:-1}
+  MAINTIDOC_GROQ_VISION: ${MAINTIDOC_GROQ_VISION:-0}
+  MAINTIDOC_CLOUDFLARE_VISION: ${MAINTIDOC_CLOUDFLARE_VISION:-0}
+  MAINTIDOC_CLIP: ${MAINTIDOC_CLIP:-0}
+  MAINTIDOC_CLIP_PHOTO: ${MAINTIDOC_CLIP_PHOTO:-0}
+  MAINTIDOC_IMAGES: ${MAINTIDOC_IMAGES:-0}
+  MAINTIDOC_ADAPTIVE_RETRIEVAL: ${MAINTIDOC_ADAPTIVE_RETRIEVAL:-1}
+  MAINTIDOC_RETRIEVAL_PROFILE: ${MAINTIDOC_RETRIEVAL_PROFILE:-baseline}
+  MAINTIDOC_COMPLEX_ANSWER: ${MAINTIDOC_COMPLEX_ANSWER:-0}
+  # The optional demonstrations intentionally require a native loopback-only Streamlit server.
+  MAINTIDOC_SAN_QLORA_DEMO: '0'
+  MAINTIDOC_MLFLOW_UI: '0'
+
+x-maintidoc-mounts: &maintidoc-mounts
+  - ./data:/app/data
+  - ./eval/results:/app/eval/results
+  - hfcache:/home/app/.cache/huggingface
+
 services:
   db:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: manticlone
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the existing .env}
       POSTGRES_DB: manticlone
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U manticlone"]
+      test: ["CMD-SHELL", "pg_isready -U manticlone -d manticlone"]
       interval: 5s
       retries: 10
 
   app:
+    image: maintidoc:local
     build: .
     depends_on:
       db:
         condition: service_healthy
-    # No env_file on purpose: the .env of the laptop points DATABASE_URL and OLLAMA_HOST at localhost.
-    environment:
-      DATABASE_URL: postgresql://manticlone:${POSTGRES_PASSWORD}@db:5432/manticlone
-      OLLAMA_HOST: ${DOCKER_OLLAMA_HOST:-http://host.docker.internal:11434}
-      VLM_MODEL: ${VLM_MODEL:-qwen3-vl:4b-instruct}
-      MCP_SECRET: ${MCP_SECRET}
-      MAINTIDOC_CLIP: ${MAINTIDOC_CLIP:-0}
-      MAINTIDOC_IMAGES: ${MAINTIDOC_IMAGES:-0}
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+    environment: *maintidoc-env
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    ports: ["8501:8501"]
-    volumes:
-      - ./data:/app/data
-      - hfcache:/home/app/.cache/huggingface
+    ports: ["127.0.0.1:8501:8501"]
+    volumes: *maintidoc-mounts
+
+  # Off by default. Explicitly enable only after stopping the host bot.
+  telegram:
+    profiles: ["telegram"]
+    image: maintidoc:local
+    pull_policy: never
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "telegram_bot.py"]
+    healthcheck:
+      disable: true
+    environment:
+      <<: *maintidoc-env
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      MAINTIDOC_TELEGRAM_USERS: ${MAINTIDOC_TELEGRAM_USERS:-}
+      MAINTIDOC_TELEGRAM_BACKENDS: ${MAINTIDOC_TELEGRAM_BACKENDS:-ollama,groq,cloudflare,multiagent}
+      MAINTIDOC_TELEGRAM_BACKEND: ${MAINTIDOC_TELEGRAM_BACKEND:-groq}
+      MAINTIDOC_TELEGRAM_TICKETS: ${MAINTIDOC_TELEGRAM_TICKETS:-0}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes: *maintidoc-mounts
+
 volumes:
   pgdata:
   hfcache:
