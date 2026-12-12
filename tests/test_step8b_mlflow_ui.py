@@ -143,9 +143,9 @@ def test_tab_order_and_opt_in_without_running_app(monkeypatch):
     # Execute the actual tab-creation statements from app.py without the RAG/DB/UI dependencies.
     import os
     tree = ast.parse((Path(__file__).resolve().parents[1] / 'app.py').read_text(encoding='utf-8'))
-    names = {'san_demo_enabled', 'mlflow_demo_enabled', 'tabs'}
+    names = {'san_demo_enabled', 'mlflow_demo_enabled', 'documents_enabled', 'tabs'}
     stmts = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)]
-    assert len(stmts) == 3
+    assert len(stmts) == 4
     compiled = compile(ast.Module(body=stmts, type_ignores=[]), 'app-tabs', 'exec')
     for san, mlflow, group, addr, expected in [
         ('0', '0', 'maintenance', '127.0.0.1', ['Chat', 'Tickets']),
@@ -154,9 +154,18 @@ def test_tab_order_and_opt_in_without_running_app(monkeypatch):
         ('1', '1', 'maintenance', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning', 'MLflow']),
         ('1', '1', 'visiteur', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning']),
         ('0', '1', 'maintenance', '0.0.0.0', ['Chat', 'Tickets']),
+        ('1', '1', 'maintenance,admin', '127.0.0.1', ['Chat', 'Tickets', 'Fine-tuning', 'MLflow', 'Documents']),
+        ('0', '1', 'maintenance,admin', '127.0.0.1', ['Chat', 'Tickets', 'MLflow', 'Documents']),
+        ('0', '0', 'maintenance,admin', '127.0.0.1', ['Chat', 'Tickets', 'Documents']),
+        ('0', '1', 'admin', '127.0.0.1', ['Chat', 'Tickets']),
+        ('1', '1', 'maintenance,admin', '0.0.0.0', ['Chat', 'Tickets', 'Fine-tuning', 'Documents']),
     ]:
         monkeypatch.setenv('MAINTIDOC_SAN_QLORA_DEMO', san)
         monkeypatch.setenv('MAINTIDOC_MLFLOW_UI', mlflow)
-        env = {'os': os, 'user': {'groups': [group]}, 'st': SimpleNamespace(get_option=lambda _: addr, tabs=lambda items: items)}
+        env = {'os': os, 'user': {'id': 'test-user', 'groups': group.split(',')},
+               'st': SimpleNamespace(get_option=lambda _: addr, tabs=lambda items: items),
+               # Only the layout is tested here; current-store role checks are
+               # covered by test_step11bc_admin.py.
+               'may_manage_documents': lambda u: {'maintenance', 'admin'}.issubset(u['groups'])}
         exec(compiled, env)
         assert env['tabs'] == expected

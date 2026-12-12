@@ -102,14 +102,27 @@ with chat_tab:
         manuals, catalog_ok = {}, False
         st.error("Catalogue des manuels indisponible. Réessayez après rétablissement de la connexion.")
     with st.form("ask"):
-        manual_choice = st.selectbox("Manuel PDF", ["__auto__", *manuals], key="manual_choice",
-                                     format_func=lambda doc: ("Automatique (routage sémantique)" if backend == "multiagent" else "Automatique (Brocade par défaut)") if doc == "__auto__" else manuals.get(doc, str(doc)),
-                                     help="Choisissez un manuel pour limiter la recherche, ou Automatique pour le routage et les comparaisons.",
-                                     disabled=not catalog_ok)
-        manual_id = None if manual_choice == "__auto__" else manual_choice
+        automatic_manual = backend == "multiagent"
+        manual_choice = st.selectbox(
+            "Manuel PDF", ["__auto__"] if automatic_manual else ["__auto__", *manuals],
+            key="multiagent_manual_choice" if automatic_manual else "manual_choice",
+            format_func=lambda doc: ("Automatique (routage sémantique)" if automatic_manual else "Automatique (Brocade par défaut)") if doc == "__auto__" else manuals.get(doc, str(doc)),
+            help=("Le premier agent choisit automatiquement le manuel parmi les deux manuels historiques autorisés. Pour un PDF importé, utilisez un autre backend."
+                  if automatic_manual else "Choisissez un manuel pour limiter la recherche, ou Automatique pour le routage et les comparaisons."),
+            disabled=automatic_manual or not catalog_ok)
+        # Force Auto in the submitted request too, independently of widget state.
+        manual_id = None if automatic_manual or manual_choice == "__auto__" else manual_choice
         question = st.text_area("Question ou symptôme", height=100)
         if backend == "multiagent":
-            st.caption("Multi-agent : question et indices du catalogue envoyés à Cloudflare ; réponse et vérification via Groq. Photos : pipeline image Groq existant, sans classificateur texte.")
+            st.caption("Pipeline multi-agent (texte) :")
+            search_col, answer_col, verify_col = st.columns(3)
+            search_col.markdown("**1. Recherche**")
+            search_col.caption("Cloudflare : routage sémantique, puis recherche RAG locale")
+            answer_col.markdown("**2. Réponse**")
+            answer_col.caption("Groq : synthèse avec citations")
+            verify_col.markdown("**3. Vérification**")
+            verify_col.caption("Groq : contrôle des affirmations et des sources")
+            st.caption("La question et les indices du catalogue sont envoyés à Cloudflare ; les extraits autorisés sont envoyés à Groq. Les garde-fous peuvent interrompre le pipeline. Photos : pipeline image Groq existant, sans classificateur texte. Pour les PDF importés, sélectionnez un autre backend.")
         if backend in ("groq", "multiagent") and os.environ.get("MAINTIDOC_GROQ_VISION") == "1":
             st.caption("Vision Groq activée : les photos soumises sont envoyées à Groq pour analyse. Ne joignez pas de données confidentielles.")
         if backend == "cloudflare":
